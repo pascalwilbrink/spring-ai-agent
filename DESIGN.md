@@ -14,7 +14,7 @@
   A subagent is *another* agent, with its own model, tools, instructions, features and conversation.
   Both run on a context nested in the one of their parent.
 - **Java and Kotlin.** [Kotlin extensions and DSL](#kotlin-extensions-and-dsl) are provided where they bring a real benefit.
-- **Integrates any agent.** `Agent<I, O>` can expose an existing `ChatClient`, see [Integration with `ChatClient`](#integration-with-chatclient), or external and remote agents, for example through [A2A](#a2a).
+- **Integrates any agent.** `Agent<I, O>` can expose an existing `ChatClient`, see [Integration with `ChatClient`](#integration-with-chatclient), or external and remote agents, for example through [A2A](#a2a), and be exposed to user interfaces through [AG-UI](#ag-ui).
 - **A virtual thread-friendly programming model**, for both synchronous and asynchronous runs, while providing Java 17 compatibility if needed.
 
 ## Agents
@@ -381,6 +381,30 @@ AdvertisedAgent planner(Agent<Trip, Itinerary> planner, ExecutorService executor
 - **Tasks.** Tasks are kept in memory, and push notifications are not supported.
 
 `spring-ai-agent-a2a-test-support` provides an in-process transport, `InProcessClientTransport`, to test a client against an A2A server without network.
+
+## AG-UI
+
+The `spring-ai-agent-ag-ui-server` module exposes an `Agent` to [AG-UI](https://docs.ag-ui.com/) frontends, on top of the community AG-UI Java SDK.
+An AG-UI run is a run: its `threadId` is the session id and its `runId` is the run id.
+
+```java
+Agent<RunAgentInput, Object> agUiAssistant = AgUiAgent.builder(assistant).build();  // Agent<String, String>
+AgUiAgentAdapter adapter = AgUiAgentAdapter.of(agUiAssistant);
+Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT_MESSAGE_*, RUN_FINISHED
+```
+
+- **`AgUiAgent`** takes the `RunAgentInput` of the request, converts it to the input of the wrapped agent, which runs as a subagent, and converts its output to the result of the AG-UI run.
+  By default, the input is the content of the last message, which must be a user message, as a `String` or read as JSON, and the output is the result as is: `inputConverter(..)` and `outputConverter(..)` replace them.
+- **History.** AG-UI clients send the whole conversation with each request.
+  With `HistoryMode.CLIENT`, the default, the conversation of the run is reset with the messages of the request, up to and excluding the last user message.
+  With `HistoryMode.SERVER`, they are ignored, and a `SessionFeature` enabled on the `AgUiAgent` keeps the conversation of each thread.
+  System and developer messages of the client are dropped unless `systemMessagesAllowed(true)`, since they would change the instructions of the agent.
+- **`AgUiAgentAdapter`** is an AG-UI SDK `Agent`, returning a `Flow.Publisher` of the AG-UI events of each run, with model streaming unless `modelStreaming(false)`.
+  The run starts on subscription, its events are read on a virtual thread on Java 21+, or else on a platform thread, unless an `executor(..)` is given, and cancelling the subscription cancels the run.
+- **Events.** A run publishes `RUN_STARTED`, then a text message for the text of each model call, and a reasoning message for its reasoning, from its deltas with model streaming, or else from its complete frames, then `RUN_FINISHED` with the result.
+  Messages are tracked per path, so the model calls of parallel branches are separate messages.
+  A failed run ends its open messages and publishes `RUN_ERROR`, with a generic message unless `errorMessageConverter(..)` is given, the failure being logged.
+- **Serialization.** `JacksonAgUiSerializer` reads and writes the AG-UI protocol types with a Jackson 3 `JsonMapper`.
 
 ## Features
 

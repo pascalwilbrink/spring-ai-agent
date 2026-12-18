@@ -54,6 +54,7 @@ All the dependencies use the `org.springframework.experimental.ai` group id.
 | `spring-ai-agent-a2a-server-httpjson` | A2A HTTP+JSON (REST) transport, as Spring Web MVC functional endpoints, under `org.springframework.ai.agent.a2a.server.httpjson` |
 | `spring-ai-agent-a2a-server-grpc` | A2A gRPC transport, as a gRPC service, under `org.springframework.ai.agent.a2a.server.grpc` |
 | `spring-ai-agent-a2a-server-autoconfigure` | Spring Boot auto-configuration serving each `AdvertisedAgent` bean and its agent card over the A2A transports on the classpath, under `org.springframework.ai.agent.a2a.server.autoconfigure` |
+| `spring-ai-agent-ag-ui-server` | `AgUiAgentAdapter` and `AgUiAgent`, to expose a Spring AI agent to AG-UI (Agent-User Interaction) frontends, under `org.springframework.ai.agent.agui.server` |
 
 ## Building
 

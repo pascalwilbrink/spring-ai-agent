@@ -21,6 +21,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -40,10 +41,14 @@ import com.agui.community.core.event.ToolCallArgsEvent;
 import com.agui.community.core.event.ToolCallEndEvent;
 import com.agui.community.core.event.ToolCallResultEvent;
 import com.agui.community.core.event.ToolCallStartEvent;
+import com.agui.community.core.interrupt.Interrupt;
+import com.agui.community.core.interrupt.InterruptOutcome;
 import com.agui.community.core.message.Role;
+import com.agui.community.core.message.ToolCall;
 import org.jspecify.annotations.Nullable;
 
 import org.springframework.ai.agent.AgentEvent;
+import org.springframework.ai.agent.InteractionRequiredException;
 import org.springframework.ai.agent.RunEvent;
 import org.springframework.ai.agent.model.ModelEvent;
 import org.springframework.ai.agent.tools.ToolEvent;
@@ -68,13 +73,16 @@ import org.springframework.ai.chat.model.frame.ChatModelFrame;
  * id. A tool call executed without being requested by a model call, for example by an
  * interceptor, is published when it starts, with an id of its own.
  * <p>
+ * An interrupted run finishes with an interrupt outcome. A tool call interrupted by an
+ * {@link InteractionRequiredException}, like the call of a frontend tool, has no result,
+ * and its id is the {@link Interrupt#toolCallId() tool call id} of the interrupt. The
+ * results of frontend tools, which the client already has, are not published.
+ * <p>
  * Not thread-safe: the events of a run are translated in order, by its single consumer.
  *
  * @author Pascal Wilbrink
  */
 final class AgUiEventTranslator {
-
-	private static final String INTERRUPTION_NOT_SUPPORTED = "The agent run asked for input, which is not supported";
 
 	private final String threadId;
 
@@ -86,6 +94,8 @@ final class AgUiEventTranslator {
 
 	private final Function<Exception, String> toolErrorMessageConverter;
 
+	private final Set<String> frontendToolNames;
+
 	// The tool calls requested by the model, not executed yet
 	private final List<ToolCallRef> requestedToolCalls = new ArrayList<>();
 
@@ -95,17 +105,42 @@ final class AgUiEventTranslator {
 	// The messages in progress of the model call of each path
 	private final Map<String, ModelCall> modelCalls = new LinkedHashMap<>();
 
+	// The last tool call interrupted by an InteractionRequiredException
+	private @Nullable ToolCallRef interruptedToolCall;
+
 	private boolean started;
 
 	private boolean ended;
 
 	AgUiEventTranslator(String threadId, String runId, Supplier<String> messageIdGenerator,
 			Function<Throwable, String> errorMessageConverter, Function<Exception, String> toolErrorMessageConverter) {
+		this(threadId, runId, messageIdGenerator, errorMessageConverter, toolErrorMessageConverter, Set.of());
+	}
+
+	AgUiEventTranslator(String threadId, String runId, Supplier<String> messageIdGenerator,
+			Function<Throwable, String> errorMessageConverter, Function<Exception, String> toolErrorMessageConverter,
+			Set<String> frontendToolNames) {
 		this.threadId = threadId;
 		this.runId = runId;
 		this.messageIdGenerator = messageIdGenerator;
 		this.errorMessageConverter = errorMessageConverter;
 		this.toolErrorMessageConverter = toolErrorMessageConverter;
+		this.frontendToolNames = frontendToolNames;
+	}
+
+	/**
+	 * Register tool calls already published, typically the ones of the last assistant
+	 * message sent by the client when resuming a run, so that the tool calls executed
+	 * again keep their id.
+	 * @param toolCalls the tool calls
+	 */
+	void requestedToolCalls(List<ToolCall> toolCalls) {
+		for (ToolCall toolCall : toolCalls) {
+			if (toolCall.id() != null && toolCall.function() != null && toolCall.function().name() != null) {
+				this.requestedToolCalls.add(new ToolCallRef(toolCall.id(), null, toolCall.function().name(),
+						nonNull(toolCall.function().arguments())));
+			}
+		}
 	}
 
 	/**
@@ -138,6 +173,11 @@ final class AgUiEventTranslator {
 			toolCallEnded(toolCompleted.path(), toolCompleted.name(), toolCompleted.arguments(),
 					(toolCompleted.result() != null) ? toolCompleted.result() : "", events);
 		}
+		else if (event instanceof ToolEvent.ToolCallFailedEvent toolFailed
+				&& toolFailed.error() instanceof InteractionRequiredException) {
+			this.interruptedToolCall = take(this.executingToolCalls, toolFailed.path(), toolFailed.name(),
+					nonNull(toolFailed.arguments()));
+		}
 		else if (event instanceof ToolEvent.ToolCallFailedEvent toolFailed) {
 			toolCallEnded(toolFailed.path(), toolFailed.name(), toolFailed.arguments(),
 					this.toolErrorMessageConverter.apply(toolFailed.error()), events);
@@ -150,9 +190,14 @@ final class AgUiEventTranslator {
 			end(events);
 			events.add(new RunErrorEvent(this.errorMessageConverter.apply(runFailed.error())));
 		}
-		else if (event instanceof RunEvent.RunInterruptedEvent) {
+		else if (event instanceof RunEvent.RunInterruptedEvent runInterrupted) {
 			end(events);
-			events.add(new RunErrorEvent(INTERRUPTION_NOT_SUPPORTED));
+			List<Interrupt> interrupts = Interrupts.of(runInterrupted.runId(), runInterrupted.payload());
+			if (interrupts.size() == 1 && interrupts.get(0).toolCallId() == null && this.interruptedToolCall != null) {
+				interrupts = List.of(Interrupts.withToolCallId(interrupts.get(0), this.interruptedToolCall.id()));
+			}
+			events.add(new RunFinishedEvent(this.threadId, this.runId, new InterruptOutcome(interrupts), null, null,
+					null));
 		}
 		return events;
 	}
@@ -245,7 +290,7 @@ final class AgUiEventTranslator {
 	private void toolCallEnded(String path, String name, @Nullable String arguments, String content,
 			List<Event> events) {
 		ToolCallRef ref = take(this.executingToolCalls, path, name, nonNull(arguments));
-		if (ref != null) {
+		if (ref != null && !this.frontendToolNames.contains(name)) {
 			events
 				.add(new ToolCallResultEvent(this.messageIdGenerator.get(), ref.id(), content, Role.TOOL, null, null));
 		}
@@ -267,7 +312,7 @@ final class AgUiEventTranslator {
 		ToolCallRef match = null;
 		for (ToolCallRef ref : toolCalls) {
 			if (ref.name().equals(name) && ref.arguments().equals(arguments)) {
-				if (ref.path().equals(path)) {
+				if (path.equals(ref.path())) {
 					match = ref;
 					break;
 				}
@@ -403,7 +448,7 @@ final class AgUiEventTranslator {
 	/**
 	 * A tool call, with the id it is published with.
 	 */
-	private record ToolCallRef(String id, String path, String name, String arguments) {
+	private record ToolCallRef(String id, @Nullable String path, String name, String arguments) {
 
 	}
 

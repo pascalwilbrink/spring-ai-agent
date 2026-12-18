@@ -18,6 +18,8 @@ package org.springframework.ai.agent.agui.server;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.agui.community.core.event.Event;
@@ -36,7 +38,11 @@ import com.agui.community.core.event.ToolCallArgsEvent;
 import com.agui.community.core.event.ToolCallEndEvent;
 import com.agui.community.core.event.ToolCallResultEvent;
 import com.agui.community.core.event.ToolCallStartEvent;
+import com.agui.community.core.interrupt.Interrupt;
+import com.agui.community.core.interrupt.InterruptOutcome;
+import com.agui.community.core.message.FunctionCall;
 import com.agui.community.core.message.Role;
+import com.agui.community.core.message.ToolCall;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.ai.agent.AgentEvent;
@@ -209,12 +215,60 @@ class AgUiEventTranslatorTests {
 	}
 
 	@Test
-	void interruptedRunIsAnError() {
-		List<Event> events = translate(started(),
-				new RunEvent.RunInterruptedEvent(new InteractionRequiredException("Confirm?", RUN_ID, "")));
+	void interruptedRunFinishesWithAnInterruptOutcome() {
+		Interrupt interrupt = new Interrupt("run#1", "input_required", "Confirm?");
+		List<Event> events = translate(started(), interrupted(interrupt));
 
-		assertThat(events).hasSize(2);
-		assertThat(events.get(1)).isInstanceOf(RunErrorEvent.class);
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new RunFinishedEvent("thread", "run", new InterruptOutcome(List.of(interrupt)), null, null, null));
+	}
+
+	@Test
+	void interruptedRunWithAnotherPayloadHasADefaultInterrupt() {
+		List<Event> events = translate(started(), interrupted("Confirm?"));
+
+		Interrupt interrupt = ((InterruptOutcome) ((RunFinishedEvent) events.get(1)).outcome()).interrupts().get(0);
+		assertThat(interrupt.id()).startsWith("run#");
+		assertThat(Interrupts.runId(interrupt.id())).isEqualTo("run");
+		assertThat(interrupt.reason()).isEqualTo("input_required");
+		assertThat(interrupt.message()).isEqualTo("Confirm?");
+	}
+
+	@Test
+	void toolCallInterruptingTheRunHasNoResultAndIsTheToolCallOfTheInterrupt() {
+		Interrupt interrupt = Interrupts.of("run#1", new FrontendToolCall(null, "confirm", PARIS));
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "confirm", PARIS),
+				callCompleted(""), toolStarted("", "confirm", PARIS),
+				toolFailed("", "confirm", PARIS, new InteractionRequiredException(
+						new FrontendToolCall(null, "confirm", PARIS), RUN_ID, "confirm")),
+				interrupted(interrupt));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallStartEvent("call-1", "confirm", "m1", null, null), new ToolCallArgsEvent("call-1", PARIS),
+				new ToolCallEndEvent("call-1"),
+				new RunFinishedEvent("thread", "run",
+						new InterruptOutcome(List.of(Interrupts.withToolCallId(interrupt, "call-1"))), null, null,
+						null));
+		assertThat(interrupt.metadata()).isEqualTo(Map.of("toolName", "confirm", "arguments", PARIS));
+	}
+
+	@Test
+	void toolCallsSentByTheClientKeepTheirIdAndFrontendToolResultsAreNotPublished() {
+		AgUiEventTranslator translator = new AgUiEventTranslator("thread", "run",
+				() -> "m" + this.messageIds.incrementAndGet(), error -> "Failed", error -> "Tool failed",
+				Set.of("confirm"));
+		translator.requestedToolCalls(List.of(new ToolCall("call-1", new FunctionCall("weather", PARIS)),
+				new ToolCall("call-2", new FunctionCall("confirm", LYON))));
+		List<Event> events = new ArrayList<>();
+		for (AgentEvent event : List.of(started(), toolStarted("", "weather", PARIS),
+				toolCompleted("", "weather", PARIS, "Sunny"), toolStarted("", "confirm", LYON),
+				toolCompleted("", "confirm", LYON, "yes"), completed("Done"))) {
+			events.addAll(translator.translate(event));
+		}
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallResultEvent("m1", "call-1", "Sunny", Role.TOOL, null, null),
+				new RunFinishedEvent("thread", "run", null, "Done", null, null));
 	}
 
 	@Test
@@ -343,6 +397,14 @@ class AgUiEventTranslatorTests {
 
 	private static AgentEvent toolCompleted(String path, String name, String arguments, String result) {
 		return new ToolEvent.ToolCallCompletedEvent(path, name, arguments, result);
+	}
+
+	private static AgentEvent toolFailed(String path, String name, String arguments, RuntimeException error) {
+		return new ToolEvent.ToolCallFailedEvent(path, name, arguments, error);
+	}
+
+	private static AgentEvent interrupted(Object payload) {
+		return new RunEvent.RunInterruptedEvent("", RUN_ID, payload);
 	}
 
 	private static AgentEvent completed(Object output) {

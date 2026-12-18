@@ -26,6 +26,8 @@ import com.agui.community.core.event.JsonPatchOperation;
 import com.agui.community.core.event.RunFinishedEvent;
 import com.agui.community.core.event.StateDeltaEvent;
 import com.agui.community.core.event.TextMessageStartEvent;
+import com.agui.community.core.interrupt.Interrupt;
+import com.agui.community.core.interrupt.InterruptOutcome;
 import com.agui.community.core.interrupt.Resume;
 import com.agui.community.core.interrupt.ResumeStatus;
 import com.agui.community.core.interrupt.SuccessOutcome;
@@ -62,6 +64,20 @@ class JacksonAgUiSerializerTests {
 		String json = this.serializer.serialize(event);
 
 		assertThat(json).contains("\"outcome\":{\"type\":\"success\"}");
+		assertThat(this.serializer.deserialize(json, Event.class)).isEqualTo(event);
+	}
+
+	@Test
+	void interruptOutcomeRoundTrips() {
+		RunFinishedEvent event = new RunFinishedEvent("thread", "run",
+				new InterruptOutcome(List.of(new Interrupt("run#t.Y2FsbC0x", "tool_call", null, "call-1", null, null,
+						Map.of("toolName", "confirm", "arguments", "{}")))),
+				null, null, null);
+
+		String json = this.serializer.serialize(event);
+
+		assertThat(json).contains("\"outcome\":{\"type\":\"interrupt\",\"interrupts\":[{\"id\":\"run#t.Y2FsbC0x\","
+				+ "\"reason\":\"tool_call\",\"toolCallId\":\"call-1\"");
 		assertThat(this.serializer.deserialize(json, Event.class)).isEqualTo(event);
 	}
 

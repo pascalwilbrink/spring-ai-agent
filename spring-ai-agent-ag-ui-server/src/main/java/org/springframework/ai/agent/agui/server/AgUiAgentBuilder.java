@@ -20,6 +20,9 @@ import java.util.List;
 import java.util.function.BiFunction;
 
 import com.agui.community.core.agent.RunAgentInput;
+import com.agui.community.core.interrupt.Interrupt;
+import com.agui.community.core.interrupt.Resume;
+import com.agui.community.core.interrupt.ResumeStatus;
 import com.agui.community.core.message.Message;
 import com.agui.community.core.message.UserMessage;
 import org.jspecify.annotations.Nullable;
@@ -40,6 +43,11 @@ import org.springframework.util.Assert;
  */
 public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilder<I, O>> {
 
+	/**
+	 * The default resume value of a cancelled interrupt.
+	 */
+	static final String CANCELLED = "The user cancelled the request";
+
 	private static final JsonMapper JSON_MAPPER = new JsonMapper();
 
 	final Agent<I, O> delegate;
@@ -52,9 +60,16 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 
 	private @Nullable BiFunction<O, ExecutionContext, Object> outputConverter;
 
+	private BiFunction<Object, ExecutionContext, Interrupt> interruptConverter = (payload, context) -> Interrupts.of("",
+			payload);
+
+	private BiFunction<Resume, ExecutionContext, Object> resumeValueConverter = AgUiAgentBuilder::defaultResumeValue;
+
 	AgUiAgentBuilder(Agent<I, O> delegate) {
 		Assert.notNull(delegate, "delegate must not be null");
 		this.delegate = delegate;
+		interceptor(new FrontendTools.ModelInterceptor());
+		interceptor(new FrontendTools.ToolInterceptor());
 	}
 
 	/**
@@ -107,6 +122,45 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 	}
 
 	/**
+	 * Set how the payload of an
+	 * {@link org.springframework.ai.agent.InteractionRequiredException} thrown by the
+	 * delegate is converted to the AG-UI interrupt finishing the run, whose id is
+	 * replaced by one identifying the interrupted run. The payload of the interruption by
+	 * frontend tool calls, {@link FrontendToolCalls}, is converted to an interrupt per
+	 * {@link FrontendToolCall}. By default, a {@link FrontendToolCall} is a
+	 * {@code tool_call} interrupt with its id as tool call id, and the name and the
+	 * arguments of the tool as metadata, a {@code String} is the message of an
+	 * {@code input_required} interrupt, an {@link Interrupt} is kept, and other payloads
+	 * are the metadata of an {@code input_required} interrupt.
+	 * @param interruptConverter the interrupt converter
+	 * @return this builder
+	 */
+	public AgUiAgentBuilder<I, O> interruptConverter(
+			BiFunction<Object, ExecutionContext, Interrupt> interruptConverter) {
+		Assert.notNull(interruptConverter, "interruptConverter must not be null");
+		this.interruptConverter = interruptConverter;
+		return self();
+	}
+
+	/**
+	 * Set how the resume entry of the AG-UI request resuming an interrupted run is
+	 * converted to the resume value of the delegate, for example the answer expected by
+	 * an interrupt node. By default, the resume value is the payload of a resolved
+	 * interrupt, deserialized from JSON to maps, lists and scalar values, or an empty
+	 * string without payload, and a message telling that the user cancelled the request
+	 * for a cancelled interrupt. The result of a frontend tool call is the resume value
+	 * of its interrupt, or its JSON if it is not a {@code String}.
+	 * @param resumeValueConverter the resume value converter
+	 * @return this builder
+	 */
+	public AgUiAgentBuilder<I, O> resumeValueConverter(
+			BiFunction<Resume, ExecutionContext, Object> resumeValueConverter) {
+		Assert.notNull(resumeValueConverter, "resumeValueConverter must not be null");
+		this.resumeValueConverter = resumeValueConverter;
+		return self();
+	}
+
+	/**
 	 * Build the {@link AgUiAgent}.
 	 * @return the agent
 	 */
@@ -120,6 +174,21 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 
 	BiFunction<O, ExecutionContext, Object> outputConverter() {
 		return (this.outputConverter != null) ? this.outputConverter : (output, context) -> output;
+	}
+
+	BiFunction<Object, ExecutionContext, Interrupt> interruptConverter() {
+		return this.interruptConverter;
+	}
+
+	BiFunction<Resume, ExecutionContext, Object> resumeValueConverter() {
+		return this.resumeValueConverter;
+	}
+
+	private static Object defaultResumeValue(Resume resume, ExecutionContext context) {
+		if (resume.status() == ResumeStatus.CANCELLED) {
+			return CANCELLED;
+		}
+		return (resume.payload() != null) ? resume.payload() : "";
 	}
 
 	@SuppressWarnings("unchecked")

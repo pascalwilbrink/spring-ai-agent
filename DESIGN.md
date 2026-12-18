@@ -408,6 +408,14 @@ Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT
   A tool call executed without being requested by a model call is published when it starts, with an id of its own.
   The result of a failed tool call is a generic message unless `toolErrorMessageConverter(..)` is given, even if the failure is sent to the model, like the one of a `@Tool` method.
   A failed run ends its open messages and publishes `RUN_ERROR`, with a generic message unless `errorMessageConverter(..)` is given, the failure being logged.
+- **Interrupts.** When the wrapped agent throws an `InteractionRequiredException`, like an interrupt node, its payload is converted to an AG-UI interrupt, and the run finishes with an interrupt outcome.
+  By default, a `String` payload is the message of an `input_required` interrupt, and other payloads are its metadata: `interruptConverter(..)` replaces this conversion.
+  The id of the interrupt identifies the interrupted run, so the next AG-UI request, with a `resume` entry answering the interrupt, resumes it, with a `CheckpointFeature` enabled on the `AgUiAgent`.
+  The resume value of the wrapped agent is the payload of the resume entry, or a message telling that the user cancelled the request: `resumeValueConverter(..)` replaces this conversion, for example to the type an interrupt node expects.
+- **Frontend tools.** The tools of the request, executed by the client, are offered to the model calls of the wrapped agent and its subgraphs, if it runs the model with a `ModelExecutionContext`, like a graph agent, unless the agent has a tool with the same name.
+  When the model calls frontend tools, the run finishes with a `tool_call` interrupt per frontend tool call of the round, with the id of the tool call, whose result is not published since the client executes it.
+  The next request resumes them together, the resume value of each interrupt being the result of its tool call, as is if it is a `String`, or else as JSON.
+  Resuming executes the round of tool calls again: its other tool calls keep the ids of the assistant message sent by the client.
 - **Serialization.** `JacksonAgUiSerializer` reads and writes the AG-UI protocol types with a Jackson 3 `JsonMapper`.
 
 ## Features

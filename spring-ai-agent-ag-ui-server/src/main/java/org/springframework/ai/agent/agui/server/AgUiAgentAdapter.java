@@ -16,6 +16,9 @@
 
 package org.springframework.ai.agent.agui.server;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,10 +29,16 @@ import java.util.function.Supplier;
 
 import com.agui.community.core.agent.RunAgentInput;
 import com.agui.community.core.event.Event;
+import com.agui.community.core.interrupt.Resume;
+import com.agui.community.core.message.AssistantMessage;
+import com.agui.community.core.message.Message;
+import com.agui.community.core.message.ToolCall;
+import com.agui.community.core.tool.Tool;
 import io.spring.streamsource.flow.FlowSourceAdapter;
 import org.jspecify.annotations.Nullable;
 
 import org.springframework.ai.agent.Agent;
+import org.springframework.ai.agent.AgentRun;
 import org.springframework.ai.agent.RunIdentification;
 import org.springframework.util.Assert;
 
@@ -48,7 +57,12 @@ import org.springframework.util.Assert;
  * The events form a well-formed AG-UI stream: {@code RUN_STARTED}, the text and reasoning
  * messages of the model calls, the tool calls they request and the results of their
  * execution, then {@code RUN_FINISHED} with the output of the agent as result, or
- * {@code RUN_ERROR} if the run fails.
+ * {@code RUN_ERROR} if the run fails. An interrupted run finishes with an interrupt
+ * outcome, see {@link AgUiAgent}.
+ * <p>
+ * A request with {@code resume} entries, answering the interrupts of an earlier run,
+ * resumes that run, identified by the ids of the interrupts, with the request as resume
+ * value: the agent must be resumable, typically with a {@code CheckpointFeature}.
  *
  * @author Pascal Wilbrink
  * @see #builder(Agent)
@@ -97,11 +111,20 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 	@Override
 	public Flow.Publisher<Event> run(RunAgentInput input) {
 		Assert.notNull(input, "input must not be null");
-		RunIdentification runId = new RunIdentification(input.threadId(), input.runId());
 		AgUiEventTranslator translator = new AgUiEventTranslator(input.threadId(), input.runId(),
-				this.messageIdGenerator, this.errorMessageConverter, this.toolErrorMessageConverter);
-		AgUiEventSource source = new AgUiEventSource(() -> this.delegate.run(input, runId, this.modelStreaming),
-				translator);
+				this.messageIdGenerator, this.errorMessageConverter, this.toolErrorMessageConverter,
+				toolNames(input.tools()));
+		Supplier<AgentRun<?>> runStarter;
+		List<Resume> resume = input.resume();
+		if (resume == null || resume.isEmpty()) {
+			RunIdentification runId = new RunIdentification(input.threadId(), input.runId());
+			runStarter = () -> this.delegate.run(input, runId, this.modelStreaming);
+		}
+		else {
+			translator.requestedToolCalls(lastToolCalls(input.messages()));
+			runStarter = () -> this.delegate.resumeRun(interruptedRun(input, resume), input, this.modelStreaming);
+		}
+		AgUiEventSource source = new AgUiEventSource(runStarter, translator);
 		if (this.executor != null) {
 			return FlowSourceAdapter.toPublisher(source, this.executor);
 		}
@@ -112,6 +135,49 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 			// No virtual threads before Java 21
 			return FlowSourceAdapter.toPublisher(source, PlatformThreads.EXECUTOR);
 		}
+	}
+
+	/**
+	 * Return the run interrupted by the interrupts the given resume entries answer.
+	 */
+	private static RunIdentification interruptedRun(RunAgentInput input, List<Resume> resume) {
+		String runId = null;
+		for (Resume entry : resume) {
+			String interruptedRunId = Interrupts.runId(entry.interruptId());
+			if (interruptedRunId == null) {
+				throw new IllegalArgumentException(
+						"AG-UI run " + input.runId() + " resumes unknown interrupt " + entry.interruptId());
+			}
+			if (runId != null && !runId.equals(interruptedRunId)) {
+				throw new IllegalArgumentException(
+						"AG-UI run " + input.runId() + " resumes the interrupts of several runs");
+			}
+			runId = interruptedRunId;
+		}
+		Assert.state(runId != null, "No resume entry");
+		return new RunIdentification(input.threadId(), runId);
+	}
+
+	private static Set<String> toolNames(@Nullable List<Tool> tools) {
+		Set<String> names = new HashSet<>();
+		if (tools != null) {
+			tools.forEach(tool -> names.add(tool.name()));
+		}
+		return names;
+	}
+
+	/**
+	 * Return the tool calls of the last assistant message, if any.
+	 */
+	private static List<ToolCall> lastToolCalls(@Nullable List<Message> messages) {
+		if (messages != null) {
+			for (int i = messages.size() - 1; i >= 0; i--) {
+				if (messages.get(i) instanceof AssistantMessage assistantMessage) {
+					return (assistantMessage.toolCalls() != null) ? assistantMessage.toolCalls() : List.of();
+				}
+			}
+		}
+		return List.of();
 	}
 
 	/**

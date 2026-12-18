@@ -32,6 +32,10 @@ import com.agui.community.core.event.RunStartedEvent;
 import com.agui.community.core.event.TextMessageContentEvent;
 import com.agui.community.core.event.TextMessageEndEvent;
 import com.agui.community.core.event.TextMessageStartEvent;
+import com.agui.community.core.event.ToolCallArgsEvent;
+import com.agui.community.core.event.ToolCallEndEvent;
+import com.agui.community.core.event.ToolCallResultEvent;
+import com.agui.community.core.event.ToolCallStartEvent;
 import com.agui.community.core.message.Role;
 import org.junit.jupiter.api.Test;
 
@@ -42,6 +46,7 @@ import org.springframework.ai.agent.RunEvent;
 import org.springframework.ai.agent.RunException;
 import org.springframework.ai.agent.RunIdentification;
 import org.springframework.ai.agent.model.ModelEvent;
+import org.springframework.ai.agent.tools.ToolEvent;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.EmptyUsage;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -57,10 +62,15 @@ class AgUiEventTranslatorTests {
 
 	private static final Prompt PROMPT = new Prompt("Hi");
 
+	private static final String PARIS = "{\"city\":\"Paris\"}";
+
+	private static final String LYON = "{\"city\":\"Lyon\"}";
+
 	private final AtomicInteger messageIds = new AtomicInteger();
 
 	private final AgUiEventTranslator translator = new AgUiEventTranslator("thread", "run",
-			() -> "m" + this.messageIds.incrementAndGet(), failure -> "failed: " + failure.getMessage());
+			() -> "m" + this.messageIds.incrementAndGet(), failure -> "failed: " + failure.getMessage(),
+			failure -> "tool failed: " + failure.getMessage());
 
 	@Test
 	void streamedTextMessage() {
@@ -207,6 +217,96 @@ class AgUiEventTranslatorTests {
 		assertThat(events.get(1)).isInstanceOf(RunErrorEvent.class);
 	}
 
+	@Test
+	void toolCallOfAModelCallAndItsResult() {
+		List<Event> events = translate(started(), callStarted(""),
+				frame("", new ChatModelFrame.TextComplete("Checking")), toolCallFrame("", "call-1", "weather", PARIS),
+				callCompleted(""), toolStarted("", "weather", PARIS), toolCompleted("", "weather", PARIS, "Sunny"),
+				completed("Sunny"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new TextMessageStartEvent("m1", Role.ASSISTANT), new TextMessageContentEvent("m1", "Checking"),
+				new TextMessageEndEvent("m1"), new ToolCallStartEvent("call-1", "weather", "m1", null, null),
+				new ToolCallArgsEvent("call-1", PARIS), new ToolCallEndEvent("call-1"),
+				new ToolCallResultEvent("m2", "call-1", "Sunny", Role.TOOL, null, null),
+				new RunFinishedEvent("thread", "run", null, "Sunny", null, null));
+	}
+
+	@Test
+	void toolCallsOfAModelCallWithoutTextShareTheirAssistantMessage() {
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "weather", PARIS),
+				toolCallFrame("", "call-2", "weather", LYON), callCompleted(""));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallStartEvent("call-1", "weather", "m1", null, null), new ToolCallArgsEvent("call-1", PARIS),
+				new ToolCallEndEvent("call-1"), new ToolCallStartEvent("call-2", "weather", "m1", null, null),
+				new ToolCallArgsEvent("call-2", LYON), new ToolCallEndEvent("call-2"));
+	}
+
+	@Test
+	void identicalToolCallsAreMatchedInOrder() {
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "weather", PARIS),
+				toolCallFrame("", "call-2", "weather", PARIS), callCompleted(""), toolStarted("", "weather", PARIS),
+				toolCompleted("", "weather", PARIS, "Sunny"), toolStarted("", "weather", PARIS),
+				toolCompleted("", "weather", PARIS, "Still sunny"));
+
+		assertThat(events).filteredOn(ToolCallResultEvent.class::isInstance)
+			.containsExactly(new ToolCallResultEvent("m2", "call-1", "Sunny", Role.TOOL, null, null),
+					new ToolCallResultEvent("m3", "call-2", "Still sunny", Role.TOOL, null, null));
+	}
+
+	@Test
+	void toolCallsAreMatchedByNameAndArguments() {
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "weather", PARIS),
+				toolCallFrame("", "call-2", "weather", LYON), callCompleted(""), toolStarted("", "weather", LYON),
+				toolCompleted("", "weather", LYON, "Rainy"), toolStarted("", "weather", PARIS),
+				toolCompleted("", "weather", PARIS, "Sunny"));
+
+		assertThat(events).filteredOn(ToolCallResultEvent.class::isInstance)
+			.containsExactly(new ToolCallResultEvent("m2", "call-2", "Rainy", Role.TOOL, null, null),
+					new ToolCallResultEvent("m3", "call-1", "Sunny", Role.TOOL, null, null));
+	}
+
+	@Test
+	void toolCallsOfTheSamePathArePreferred() {
+		List<Event> events = translate(started(), callStarted("a/"), toolCallFrame("a/", "call-a", "weather", PARIS),
+				callCompleted("a/"), callStarted("b/"), toolCallFrame("b/", "call-b", "weather", PARIS),
+				callCompleted("b/"), toolStarted("b/", "weather", PARIS), toolCompleted("b/", "weather", PARIS, "B"),
+				toolStarted("x/", "weather", PARIS), toolCompleted("x/", "weather", PARIS, "A"));
+
+		assertThat(events).filteredOn(ToolCallResultEvent.class::isInstance)
+			.containsExactly(new ToolCallResultEvent("m3", "call-b", "B", Role.TOOL, null, null),
+					new ToolCallResultEvent("m4", "call-a", "A", Role.TOOL, null, null));
+	}
+
+	@Test
+	void failedToolCallHasAnErrorResult() {
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "weather", PARIS),
+				callCompleted(""), toolStarted("", "weather", PARIS),
+				new ToolEvent.ToolCallFailedEvent("", "weather", PARIS, new IllegalStateException("Timeout")));
+
+		assertThat(events).last()
+			.isEqualTo(new ToolCallResultEvent("m2", "call-1", "tool failed: Timeout", Role.TOOL, null, null));
+	}
+
+	@Test
+	void toolCallNotRequestedByAModelCallIsPublishedWhenItStarts() {
+		List<Event> events = translate(started(), toolStarted("", "weather", PARIS),
+				toolCompleted("", "weather", PARIS, "Sunny"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallStartEvent("m1", "weather", null, null, null), new ToolCallArgsEvent("m1", PARIS),
+				new ToolCallEndEvent("m1"), new ToolCallResultEvent("m2", "m1", "Sunny", Role.TOOL, null, null));
+	}
+
+	@Test
+	void toolCallWithoutIdOrArgumentsGetsAnId() {
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "", "now", ""));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallStartEvent("m1", "now", "m2", null, null), new ToolCallEndEvent("m1"));
+	}
+
 	private List<Event> translate(AgentEvent... events) {
 		List<Event> result = new ArrayList<>();
 		for (AgentEvent event : events) {
@@ -230,6 +330,19 @@ class AgUiEventTranslatorTests {
 
 	private static AgentEvent frame(String path, ChatModelFrame.Content frame) {
 		return new ModelEvent.ModelFrameEvent(path, frame);
+	}
+
+	private static AgentEvent toolCallFrame(String path, String id, String name, String arguments) {
+		return frame(path,
+				new ChatModelFrame.ToolCallComplete(new AssistantMessage.ToolCall(id, "function", name, arguments)));
+	}
+
+	private static AgentEvent toolStarted(String path, String name, String arguments) {
+		return new ToolEvent.ToolCallStartedEvent(path, name, arguments);
+	}
+
+	private static AgentEvent toolCompleted(String path, String name, String arguments, String result) {
+		return new ToolEvent.ToolCallCompletedEvent(path, name, arguments, result);
 	}
 
 	private static AgentEvent completed(Object output) {

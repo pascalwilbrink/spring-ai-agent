@@ -17,6 +17,7 @@
 package org.springframework.ai.agent.agui.server;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,12 +36,18 @@ import com.agui.community.core.event.RunStartedEvent;
 import com.agui.community.core.event.TextMessageContentEvent;
 import com.agui.community.core.event.TextMessageEndEvent;
 import com.agui.community.core.event.TextMessageStartEvent;
+import com.agui.community.core.event.ToolCallArgsEvent;
+import com.agui.community.core.event.ToolCallEndEvent;
+import com.agui.community.core.event.ToolCallResultEvent;
+import com.agui.community.core.event.ToolCallStartEvent;
 import com.agui.community.core.message.Role;
 import org.jspecify.annotations.Nullable;
 
 import org.springframework.ai.agent.AgentEvent;
 import org.springframework.ai.agent.RunEvent;
 import org.springframework.ai.agent.model.ModelEvent;
+import org.springframework.ai.agent.tools.ToolEvent;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.frame.ChatModelFrame;
 
 /**
@@ -51,8 +58,17 @@ import org.springframework.ai.chat.model.frame.ChatModelFrame;
  * {@code RUN_FINISHED} or {@code RUN_ERROR} event.
  * <p>
  * The messages in progress are tracked per path, since the model calls of parallel
- * branches interleave. Not thread-safe: the events of a run are translated in order, by
- * its single consumer.
+ * branches interleave.
+ * <p>
+ * The tool calls requested by a model call are published with their id, as soon as the
+ * model call returns them, as the tool calls of its assistant message, whose text, if
+ * any, is the one of the model call. Since the {@link ToolEvent tool events} have no id,
+ * the execution of a tool call is matched with the first requested tool call with the
+ * same name and arguments, on the same path if any, and its result is published with its
+ * id. A tool call executed without being requested by a model call, for example by an
+ * interceptor, is published when it starts, with an id of its own.
+ * <p>
+ * Not thread-safe: the events of a run are translated in order, by its single consumer.
  *
  * @author Pascal Wilbrink
  */
@@ -68,6 +84,14 @@ final class AgUiEventTranslator {
 
 	private final Function<Throwable, String> errorMessageConverter;
 
+	private final Function<Exception, String> toolErrorMessageConverter;
+
+	// The tool calls requested by the model, not executed yet
+	private final List<ToolCallRef> requestedToolCalls = new ArrayList<>();
+
+	// The tool calls being executed
+	private final List<ToolCallRef> executingToolCalls = new ArrayList<>();
+
 	// The messages in progress of the model call of each path
 	private final Map<String, ModelCall> modelCalls = new LinkedHashMap<>();
 
@@ -76,11 +100,12 @@ final class AgUiEventTranslator {
 	private boolean ended;
 
 	AgUiEventTranslator(String threadId, String runId, Supplier<String> messageIdGenerator,
-			Function<Throwable, String> errorMessageConverter) {
+			Function<Throwable, String> errorMessageConverter, Function<Exception, String> toolErrorMessageConverter) {
 		this.threadId = threadId;
 		this.runId = runId;
 		this.messageIdGenerator = messageIdGenerator;
 		this.errorMessageConverter = errorMessageConverter;
+		this.toolErrorMessageConverter = toolErrorMessageConverter;
 	}
 
 	/**
@@ -105,6 +130,17 @@ final class AgUiEventTranslator {
 		}
 		else if (event instanceof ModelEvent.ModelCallFailedEvent callFailed) {
 			endModelCall(callFailed.path(), events);
+		}
+		else if (event instanceof ToolEvent.ToolCallStartedEvent toolStarted) {
+			toolCallStarted(toolStarted, events);
+		}
+		else if (event instanceof ToolEvent.ToolCallCompletedEvent toolCompleted) {
+			toolCallEnded(toolCompleted.path(), toolCompleted.name(), toolCompleted.arguments(),
+					(toolCompleted.result() != null) ? toolCompleted.result() : "", events);
+		}
+		else if (event instanceof ToolEvent.ToolCallFailedEvent toolFailed) {
+			toolCallEnded(toolFailed.path(), toolFailed.name(), toolFailed.arguments(),
+					this.toolErrorMessageConverter.apply(toolFailed.error()), events);
 		}
 		else if (event instanceof RunEvent.RunCompletedEvent runCompleted) {
 			end(events);
@@ -183,6 +219,76 @@ final class AgUiEventTranslator {
 		else if (frame instanceof ChatModelFrame.ReasoningComplete complete) {
 			modelCall.reasoningComplete(reasoningText(complete.text(), complete.summary()), events);
 		}
+		else if (frame instanceof ChatModelFrame.ToolCallComplete complete) {
+			toolCallRequested(path, modelCall, complete.toolCall(), events);
+		}
+	}
+
+	private void toolCallRequested(String path, ModelCall modelCall, AssistantMessage.ToolCall toolCall,
+			List<Event> events) {
+		String id = (toolCall.id() != null && !toolCall.id().isEmpty()) ? toolCall.id() : this.messageIdGenerator.get();
+		ToolCallRef ref = new ToolCallRef(id, path, toolCall.name(), nonNull(toolCall.arguments()));
+		publishToolCall(ref, modelCall.assistantMessageId(), events);
+		this.requestedToolCalls.add(ref);
+	}
+
+	private void toolCallStarted(ToolEvent.ToolCallStartedEvent event, List<Event> events) {
+		String arguments = nonNull(event.arguments());
+		ToolCallRef ref = take(this.requestedToolCalls, event.path(), event.name(), arguments);
+		if (ref == null) {
+			ref = new ToolCallRef(this.messageIdGenerator.get(), event.path(), event.name(), arguments);
+			publishToolCall(ref, null, events);
+		}
+		this.executingToolCalls.add(ref);
+	}
+
+	private void toolCallEnded(String path, String name, @Nullable String arguments, String content,
+			List<Event> events) {
+		ToolCallRef ref = take(this.executingToolCalls, path, name, nonNull(arguments));
+		if (ref != null) {
+			events
+				.add(new ToolCallResultEvent(this.messageIdGenerator.get(), ref.id(), content, Role.TOOL, null, null));
+		}
+	}
+
+	private static void publishToolCall(ToolCallRef ref, @Nullable String parentMessageId, List<Event> events) {
+		events.add(new ToolCallStartEvent(ref.id(), ref.name(), parentMessageId, null, null));
+		if (!ref.arguments().isEmpty()) {
+			events.add(new ToolCallArgsEvent(ref.id(), ref.arguments()));
+		}
+		events.add(new ToolCallEndEvent(ref.id()));
+	}
+
+	/**
+	 * Remove and return the first tool call with the given name and arguments, on the
+	 * given path if any.
+	 */
+	private static @Nullable ToolCallRef take(List<ToolCallRef> toolCalls, String path, String name, String arguments) {
+		ToolCallRef match = null;
+		for (ToolCallRef ref : toolCalls) {
+			if (ref.name().equals(name) && ref.arguments().equals(arguments)) {
+				if (ref.path().equals(path)) {
+					match = ref;
+					break;
+				}
+				if (match == null) {
+					match = ref;
+				}
+			}
+		}
+		if (match != null) {
+			for (Iterator<ToolCallRef> iterator = toolCalls.iterator(); iterator.hasNext();) {
+				if (iterator.next() == match) {
+					iterator.remove();
+					break;
+				}
+			}
+		}
+		return match;
+	}
+
+	private static String nonNull(@Nullable String text) {
+		return (text != null) ? text : "";
 	}
 
 	private static String reasoningText(@Nullable String text, @Nullable String summary) {
@@ -201,6 +307,9 @@ final class AgUiEventTranslator {
 
 		private @Nullable String textMessageId;
 
+		// The id of the assistant message of the model call, the one of its text if any
+		private @Nullable String assistantMessageId;
+
 		private boolean textStreamed;
 
 		private @Nullable String reasoningMessageId;
@@ -208,15 +317,17 @@ final class AgUiEventTranslator {
 		private boolean reasoningStreamed;
 
 		void textDelta(String text, List<Event> events) {
+			if (text.isEmpty()) {
+				return;
+			}
 			if (this.textMessageId == null) {
 				endReasoning(events);
 				this.textMessageId = AgUiEventTranslator.this.messageIdGenerator.get();
+				this.assistantMessageId = this.textMessageId;
 				this.textStreamed = true;
 				events.add(new TextMessageStartEvent(this.textMessageId, Role.ASSISTANT));
 			}
-			if (!text.isEmpty()) {
-				events.add(new TextMessageContentEvent(this.textMessageId, text));
-			}
+			events.add(new TextMessageContentEvent(this.textMessageId, text));
 		}
 
 		void textComplete(String text, List<Event> events) {
@@ -225,6 +336,7 @@ final class AgUiEventTranslator {
 			}
 			else if (!text.isEmpty()) {
 				String messageId = AgUiEventTranslator.this.messageIdGenerator.get();
+				this.assistantMessageId = messageId;
 				events.add(new TextMessageStartEvent(messageId, Role.ASSISTANT));
 				events.add(new TextMessageContentEvent(messageId, text));
 				events.add(new TextMessageEndEvent(messageId));
@@ -259,6 +371,13 @@ final class AgUiEventTranslator {
 			}
 		}
 
+		String assistantMessageId() {
+			if (this.assistantMessageId == null) {
+				this.assistantMessageId = AgUiEventTranslator.this.messageIdGenerator.get();
+			}
+			return this.assistantMessageId;
+		}
+
 		void endMessages(List<Event> events) {
 			endText(events);
 			endReasoning(events);
@@ -278,6 +397,13 @@ final class AgUiEventTranslator {
 				this.reasoningMessageId = null;
 			}
 		}
+
+	}
+
+	/**
+	 * A tool call, with the id it is published with.
+	 */
+	private record ToolCallRef(String id, String path, String name, String arguments) {
 
 	}
 

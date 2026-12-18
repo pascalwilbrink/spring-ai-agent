@@ -36,6 +36,8 @@ public class AgUiAgentAdapterBuilder {
 
 	private static final String DEFAULT_ERROR_MESSAGE = "The agent run failed";
 
+	private static final String DEFAULT_TOOL_ERROR_MESSAGE = "The tool call failed";
+
 	final Agent<RunAgentInput, ?> delegate;
 
 	boolean modelStreaming = true;
@@ -43,6 +45,8 @@ public class AgUiAgentAdapterBuilder {
 	Supplier<String> messageIdGenerator = () -> UUID.randomUUID().toString();
 
 	Function<Throwable, String> errorMessageConverter = failure -> DEFAULT_ERROR_MESSAGE;
+
+	Function<Exception, String> toolErrorMessageConverter = failure -> DEFAULT_TOOL_ERROR_MESSAGE;
 
 	@Nullable Executor executor;
 
@@ -83,6 +87,21 @@ public class AgUiAgentAdapterBuilder {
 	public AgUiAgentAdapterBuilder errorMessageConverter(Function<Throwable, String> errorMessageConverter) {
 		Assert.notNull(errorMessageConverter, "errorMessageConverter must not be null");
 		this.errorMessageConverter = errorMessageConverter;
+		return this;
+	}
+
+	/**
+	 * Set how the failure of a tool call is converted to the content of its
+	 * {@code TOOL_CALL_RESULT} event, sent to the client. By default, the content is
+	 * generic, so that no detail of the failure is disclosed, even if the failure is
+	 * turned into the result sent to the model, like the one of a {@code @Tool} method.
+	 * @param toolErrorMessageConverter the converter of tool call failures to error
+	 * messages
+	 * @return this builder
+	 */
+	public AgUiAgentAdapterBuilder toolErrorMessageConverter(Function<Exception, String> toolErrorMessageConverter) {
+		Assert.notNull(toolErrorMessageConverter, "toolErrorMessageConverter must not be null");
+		this.toolErrorMessageConverter = toolErrorMessageConverter;
 		return this;
 	}
 

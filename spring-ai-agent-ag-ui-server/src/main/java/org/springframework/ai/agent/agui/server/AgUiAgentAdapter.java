@@ -46,8 +46,9 @@ import org.springframework.util.Assert;
  * Cancelling the subscription cancels the run.
  * <p>
  * The events form a well-formed AG-UI stream: {@code RUN_STARTED}, the text and reasoning
- * messages of the model calls, then {@code RUN_FINISHED} with the output of the agent as
- * result, or {@code RUN_ERROR} if the run fails.
+ * messages of the model calls, the tool calls they request and the results of their
+ * execution, then {@code RUN_FINISHED} with the output of the agent as result, or
+ * {@code RUN_ERROR} if the run fails.
  *
  * @author Pascal Wilbrink
  * @see #builder(Agent)
@@ -62,6 +63,8 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 
 	private final Function<Throwable, String> errorMessageConverter;
 
+	private final Function<Exception, String> toolErrorMessageConverter;
+
 	private final @Nullable Executor executor;
 
 	AgUiAgentAdapter(AgUiAgentAdapterBuilder builder) {
@@ -69,6 +72,7 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 		this.modelStreaming = builder.modelStreaming;
 		this.messageIdGenerator = builder.messageIdGenerator;
 		this.errorMessageConverter = builder.errorMessageConverter;
+		this.toolErrorMessageConverter = builder.toolErrorMessageConverter;
 		this.executor = builder.executor;
 	}
 
@@ -95,7 +99,7 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 		Assert.notNull(input, "input must not be null");
 		RunIdentification runId = new RunIdentification(input.threadId(), input.runId());
 		AgUiEventTranslator translator = new AgUiEventTranslator(input.threadId(), input.runId(),
-				this.messageIdGenerator, this.errorMessageConverter);
+				this.messageIdGenerator, this.errorMessageConverter, this.toolErrorMessageConverter);
 		AgUiEventSource source = new AgUiEventSource(() -> this.delegate.run(input, runId, this.modelStreaming),
 				translator);
 		if (this.executor != null) {

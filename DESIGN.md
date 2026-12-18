@@ -390,7 +390,7 @@ An AG-UI run is a run: its `threadId` is the session id and its `runId` is the r
 ```java
 Agent<RunAgentInput, Object> agUiAssistant = AgUiAgent.builder(assistant).build();  // Agent<String, String>
 AgUiAgentAdapter adapter = AgUiAgentAdapter.of(agUiAssistant);
-Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT_MESSAGE_*, RUN_FINISHED
+Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT_MESSAGE_*, TOOL_CALL_*, RUN_FINISHED
 ```
 
 - **`AgUiAgent`** takes the `RunAgentInput` of the request, converts it to the input of the wrapped agent, which runs as a subagent, and converts its output to the result of the AG-UI run.
@@ -403,6 +403,10 @@ Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT
   The run starts on subscription, its events are read on a virtual thread on Java 21+, or else on a platform thread, unless an `executor(..)` is given, and cancelling the subscription cancels the run.
 - **Events.** A run publishes `RUN_STARTED`, then a text message for the text of each model call, and a reasoning message for its reasoning, from its deltas with model streaming, or else from its complete frames, then `RUN_FINISHED` with the result.
   Messages are tracked per path, so the model calls of parallel branches are separate messages.
+- **Tool calls.** The tool calls requested by a model call are published with their id, as `TOOL_CALL_START`, `TOOL_CALL_ARGS` and `TOOL_CALL_END`, as the tool calls of the assistant message of the model call, then the result of their execution as `TOOL_CALL_RESULT`.
+  Since `ToolEvent`s have no id, an execution is matched with the first requested tool call with the same name and arguments, on the same path if any.
+  A tool call executed without being requested by a model call is published when it starts, with an id of its own.
+  The result of a failed tool call is a generic message unless `toolErrorMessageConverter(..)` is given, even if the failure is sent to the model, like the one of a `@Tool` method.
   A failed run ends its open messages and publishes `RUN_ERROR`, with a generic message unless `errorMessageConverter(..)` is given, the failure being logged.
 - **Serialization.** `JacksonAgUiSerializer` reads and writes the AG-UI protocol types with a Jackson 3 `JsonMapper`.
 

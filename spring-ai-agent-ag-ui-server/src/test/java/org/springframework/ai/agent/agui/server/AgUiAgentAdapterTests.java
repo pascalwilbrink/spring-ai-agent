@@ -207,7 +207,9 @@ class AgUiAgentAdapterTests {
 	}
 
 	private AgUiAgentAdapterBuilder builder(Agent<RunAgentInput, ?> agent) {
-		return AgUiAgentAdapter.builder(agent).messageIdGenerator(() -> "m" + this.messageIds.incrementAndGet());
+		return AgUiAgentAdapter.builder(agent)
+			.steps(false)
+			.messageIdGenerator(() -> "m" + this.messageIds.incrementAndGet());
 	}
 
 	private static Agent<RunAgentInput, Object> agent(BiFunction<RunAgentInput, ExecutionContext, Object> execution) {

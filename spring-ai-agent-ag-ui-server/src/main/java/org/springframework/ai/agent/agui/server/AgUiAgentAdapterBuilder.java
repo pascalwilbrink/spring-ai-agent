@@ -42,6 +42,8 @@ public class AgUiAgentAdapterBuilder {
 
 	boolean modelStreaming = true;
 
+	boolean steps = true;
+
 	Supplier<String> messageIdGenerator = () -> UUID.randomUUID().toString();
 
 	Function<Throwable, String> errorMessageConverter = failure -> DEFAULT_ERROR_MESSAGE;
@@ -63,6 +65,19 @@ public class AgUiAgentAdapterBuilder {
 	 */
 	public AgUiAgentAdapterBuilder modelStreaming(boolean modelStreaming) {
 		this.modelStreaming = modelStreaming;
+		return this;
+	}
+
+	/**
+	 * Set whether the nodes of graphs and the subagents are published as
+	 * {@code STEP_STARTED} and {@code STEP_FINISHED} events, which is the case by
+	 * default. Steps are named after their path relative to the delegate of an
+	 * {@link AgUiAgent}, like {@code callModel} or {@code researcher/callModel}.
+	 * @param steps whether steps are published
+	 * @return this builder
+	 */
+	public AgUiAgentAdapterBuilder steps(boolean steps) {
+		this.steps = steps;
 		return this;
 	}
 

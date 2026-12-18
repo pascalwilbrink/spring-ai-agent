@@ -390,7 +390,7 @@ An AG-UI run is a run: its `threadId` is the session id and its `runId` is the r
 ```java
 Agent<RunAgentInput, Object> agUiAssistant = AgUiAgent.builder(assistant).build();  // Agent<String, String>
 AgUiAgentAdapter adapter = AgUiAgentAdapter.of(agUiAssistant);
-Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT_MESSAGE_*, TOOL_CALL_*, RUN_FINISHED
+Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, STEP_*, TEXT_MESSAGE_*, TOOL_CALL_*, RUN_FINISHED
 ```
 
 - **`AgUiAgent`** takes the `RunAgentInput` of the request, converts it to the input of the wrapped agent, which runs as a subagent, and converts its output to the result of the AG-UI run.
@@ -408,6 +408,13 @@ Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, TEXT
   A tool call executed without being requested by a model call is published when it starts, with an id of its own.
   The result of a failed tool call is a generic message unless `toolErrorMessageConverter(..)` is given, even if the failure is sent to the model, like the one of a `@Tool` method.
   A failed run ends its open messages and publishes `RUN_ERROR`, with a generic message unless `errorMessageConverter(..)` is given, the failure being logged.
+- **Steps.** The nodes of graphs and the subagents are published as `STEP_STARTED` and `STEP_FINISHED`, named after their path relative to the wrapped agent, like `plan` or `research/search`, unless `steps(false)`.
+  A node running a subagent and the subagent are the same step, and the steps still open when the run ends are finished.
+- **`AgUiRun`** is an attribute of the run, giving the wrapped agent, its nodes, tools and interceptors the request with `getInput()`, and the state shared with the client.
+  The state is the one of the request, checkpointed with the run, and replaced by the one of a request resuming the run, if any.
+  `setState(..)` and `updateState(..)` publish it as a `STATE_DELTA`, the JSON patch from the last state known by the client, or as a `STATE_SNAPSHOT` if the client has none.
+  `publishCustomEvent(name, value)` publishes a `CUSTOM` event.
+- **Messages snapshot.** With `HistoryMode.SERVER`, the conversation is published as a `MESSAGES_SNAPSHOT` when the wrapped agent completes, replacing the messages of the client with the ones the server keeps, compacted for example: `messagesSnapshot(..)` changes this default.
 - **Interrupts.** When the wrapped agent throws an `InteractionRequiredException`, like an interrupt node, its payload is converted to an AG-UI interrupt, and the run finishes with an interrupt outcome.
   By default, a `String` payload is the message of an `input_required` interrupt, and other payloads are its metadata: `interruptConverter(..)` replaces this conversion.
   The id of the interrupt identifies the interrupted run, so the next AG-UI request, with a `resume` entry answering the interrupt, resumes it, with a `CheckpointFeature` enabled on the `AgUiAgent`.

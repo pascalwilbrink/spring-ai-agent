@@ -19,13 +19,17 @@ package org.springframework.ai.agent.agui.server;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import com.agui.community.core.event.CustomEvent;
 import com.agui.community.core.event.Event;
+import com.agui.community.core.event.JsonPatchOperation;
+import com.agui.community.core.event.MessagesSnapshotEvent;
 import com.agui.community.core.event.ReasoningEndEvent;
 import com.agui.community.core.event.ReasoningMessageContentEvent;
 import com.agui.community.core.event.ReasoningMessageEndEvent;
@@ -34,6 +38,10 @@ import com.agui.community.core.event.ReasoningStartEvent;
 import com.agui.community.core.event.RunErrorEvent;
 import com.agui.community.core.event.RunFinishedEvent;
 import com.agui.community.core.event.RunStartedEvent;
+import com.agui.community.core.event.StateDeltaEvent;
+import com.agui.community.core.event.StateSnapshotEvent;
+import com.agui.community.core.event.StepFinishedEvent;
+import com.agui.community.core.event.StepStartedEvent;
 import com.agui.community.core.event.TextMessageContentEvent;
 import com.agui.community.core.event.TextMessageEndEvent;
 import com.agui.community.core.event.TextMessageStartEvent;
@@ -46,10 +54,14 @@ import com.agui.community.core.interrupt.InterruptOutcome;
 import com.agui.community.core.message.Role;
 import com.agui.community.core.message.ToolCall;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import org.springframework.ai.agent.AgentEvent;
+import org.springframework.ai.agent.AgentLifecycleEvent;
 import org.springframework.ai.agent.InteractionRequiredException;
 import org.springframework.ai.agent.RunEvent;
+import org.springframework.ai.agent.graph.NodeEvent;
 import org.springframework.ai.agent.model.ModelEvent;
 import org.springframework.ai.agent.tools.ToolEvent;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -78,11 +90,18 @@ import org.springframework.ai.chat.model.frame.ChatModelFrame;
  * and its id is the {@link Interrupt#toolCallId() tool call id} of the interrupt. The
  * results of frontend tools, which the client already has, are not published.
  * <p>
+ * When {@link #steps(String) enabled}, the nodes of graphs and the subagents are steps,
+ * named after their path relative to the given root path. Changes of the state of an
+ * {@link AgUiRun} are published as a {@code STATE_DELTA} from the last state known by the
+ * client, if any, or else as a {@code STATE_SNAPSHOT}.
+ * <p>
  * Not thread-safe: the events of a run are translated in order, by its single consumer.
  *
  * @author Pascal Wilbrink
  */
 final class AgUiEventTranslator {
+
+	private static final JsonMapper JSON_MAPPER = JsonMapper.shared();
 
 	private final String threadId;
 
@@ -108,6 +127,14 @@ final class AgUiEventTranslator {
 	// The last tool call interrupted by an InteractionRequiredException
 	private @Nullable ToolCallRef interruptedToolCall;
 
+	// The path steps are relative to, or null if steps are not published
+	private @Nullable String stepRootPath;
+
+	private final Set<String> openSteps = new LinkedHashSet<>();
+
+	// The last state known by the client
+	private @Nullable JsonNode state;
+
 	private boolean started;
 
 	private boolean ended;
@@ -126,6 +153,24 @@ final class AgUiEventTranslator {
 		this.errorMessageConverter = errorMessageConverter;
 		this.toolErrorMessageConverter = toolErrorMessageConverter;
 		this.frontendToolNames = frontendToolNames;
+	}
+
+	/**
+	 * Publish the nodes of graphs and the subagents as steps.
+	 * @param rootPath the path step names are relative to, the agents at this path or
+	 * above not being steps
+	 */
+	void steps(String rootPath) {
+		this.stepRootPath = rootPath;
+	}
+
+	/**
+	 * Register the state known by the client, from which state changes are published as
+	 * deltas.
+	 * @param state the state of the AG-UI request, if any
+	 */
+	void state(@Nullable Object state) {
+		this.state = (state != null) ? JSON_MAPPER.valueToTree(state) : null;
 	}
 
 	/**
@@ -181,6 +226,32 @@ final class AgUiEventTranslator {
 		else if (event instanceof ToolEvent.ToolCallFailedEvent toolFailed) {
 			toolCallEnded(toolFailed.path(), toolFailed.name(), toolFailed.arguments(),
 					this.toolErrorMessageConverter.apply(toolFailed.error()), events);
+		}
+		else if (event instanceof NodeEvent.NodeStartedEvent nodeStarted) {
+			startStep(stepName(nodeStarted.path(), nodeStarted.node()), events);
+		}
+		else if (event instanceof NodeEvent.NodeCompletedEvent nodeCompleted) {
+			finishStep(stepName(nodeCompleted.path(), nodeCompleted.node()), events);
+		}
+		else if (event instanceof NodeEvent.NodeFailedEvent nodeFailed) {
+			finishStep(stepName(nodeFailed.path(), nodeFailed.node()), events);
+		}
+		else if (event instanceof AgentLifecycleEvent.AgentStartedEvent
+				|| event instanceof AgentLifecycleEvent.AgentResumedEvent) {
+			startStep(stepName(event.path(), null), events);
+		}
+		else if (event instanceof AgentLifecycleEvent) {
+			finishStep(stepName(event.path(), null), events);
+		}
+		else if (event instanceof AgUiRunEvent.StateChanged stateChanged) {
+			stateChanged(stateChanged.state(), events);
+		}
+		else if (event instanceof AgUiRunEvent.Custom custom) {
+			events.add(new CustomEvent(custom.name(), custom.value()));
+		}
+		else if (event instanceof AgUiRunEvent.MessagesSnapshot snapshot) {
+			events.add(new MessagesSnapshotEvent(
+					MessageConverter.toAgUiMessages(snapshot.messages(), this.messageIdGenerator)));
 		}
 		else if (event instanceof RunEvent.RunCompletedEvent runCompleted) {
 			end(events);
@@ -240,7 +311,54 @@ final class AgUiEventTranslator {
 			modelCall.endMessages(events);
 		}
 		this.modelCalls.clear();
+		List<String> steps = new ArrayList<>(this.openSteps);
+		for (int i = steps.size() - 1; i >= 0; i--) {
+			events.add(new StepFinishedEvent(steps.get(i)));
+		}
+		this.openSteps.clear();
 		this.ended = true;
+	}
+
+	/**
+	 * Return the name of the step of the given node, or of the subagent at the given path
+	 * if {@code node} is {@code null}, or {@code null} if it is not a step.
+	 */
+	private @Nullable String stepName(String path, @Nullable String node) {
+		String rootPath = this.stepRootPath;
+		if (rootPath == null || !path.startsWith(rootPath)) {
+			return null;
+		}
+		String relativePath = path.substring(rootPath.length());
+		if (node != null) {
+			return relativePath + node;
+		}
+		// The path of a subagent ends with '/'
+		return relativePath.isEmpty() ? null : relativePath.substring(0, relativePath.length() - 1);
+	}
+
+	private void startStep(@Nullable String name, List<Event> events) {
+		if (name != null && this.openSteps.add(name)) {
+			events.add(new StepStartedEvent(name));
+		}
+	}
+
+	private void finishStep(@Nullable String name, List<Event> events) {
+		if (name != null && this.openSteps.remove(name)) {
+			events.add(new StepFinishedEvent(name));
+		}
+	}
+
+	private void stateChanged(JsonNode newState, List<Event> events) {
+		JsonNode previous = this.state;
+		this.state = newState;
+		if (previous == null) {
+			events.add(new StateSnapshotEvent(JSON_MAPPER.treeToValue(newState, Object.class)));
+			return;
+		}
+		List<JsonPatchOperation> operations = JsonPatches.diff(previous, newState, JSON_MAPPER);
+		if (!operations.isEmpty()) {
+			events.add(new StateDeltaEvent(operations));
+		}
 	}
 
 	private void endModelCall(String path, List<Event> events) {

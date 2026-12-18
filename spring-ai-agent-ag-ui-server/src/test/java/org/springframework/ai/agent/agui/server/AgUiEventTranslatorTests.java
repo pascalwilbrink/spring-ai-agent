@@ -22,7 +22,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.agui.community.core.event.CustomEvent;
 import com.agui.community.core.event.Event;
+import com.agui.community.core.event.JsonPatchOperation;
 import com.agui.community.core.event.ReasoningEndEvent;
 import com.agui.community.core.event.ReasoningMessageContentEvent;
 import com.agui.community.core.event.ReasoningMessageEndEvent;
@@ -31,6 +33,10 @@ import com.agui.community.core.event.ReasoningStartEvent;
 import com.agui.community.core.event.RunErrorEvent;
 import com.agui.community.core.event.RunFinishedEvent;
 import com.agui.community.core.event.RunStartedEvent;
+import com.agui.community.core.event.StateDeltaEvent;
+import com.agui.community.core.event.StateSnapshotEvent;
+import com.agui.community.core.event.StepFinishedEvent;
+import com.agui.community.core.event.StepStartedEvent;
 import com.agui.community.core.event.TextMessageContentEvent;
 import com.agui.community.core.event.TextMessageEndEvent;
 import com.agui.community.core.event.TextMessageStartEvent;
@@ -44,13 +50,16 @@ import com.agui.community.core.message.FunctionCall;
 import com.agui.community.core.message.Role;
 import com.agui.community.core.message.ToolCall;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import org.springframework.ai.agent.AgentEvent;
+import org.springframework.ai.agent.AgentLifecycleEvent;
 import org.springframework.ai.agent.AgentRunResult;
 import org.springframework.ai.agent.InteractionRequiredException;
 import org.springframework.ai.agent.RunEvent;
 import org.springframework.ai.agent.RunException;
 import org.springframework.ai.agent.RunIdentification;
+import org.springframework.ai.agent.graph.NodeEvent;
 import org.springframework.ai.agent.model.ModelEvent;
 import org.springframework.ai.agent.tools.ToolEvent;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -212,6 +221,69 @@ class AgUiEventTranslatorTests {
 
 		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
 				new RunErrorEvent("failed: Run run ended without a result"));
+	}
+
+	@Test
+	void stepsAreNamedAfterTheirPathRelativeToTheRootPath() {
+		this.translator.steps("delegate/");
+		List<Event> events = translate(started(), new AgentLifecycleEvent.AgentStartedEvent("", "in"),
+				new AgentLifecycleEvent.AgentStartedEvent("delegate/", "in"),
+				new NodeEvent.NodeStartedEvent("delegate/", "plan", "in"),
+				new NodeEvent.NodeCompletedEvent("delegate/", "plan", "out"),
+				new AgentLifecycleEvent.AgentStartedEvent("delegate/research/", "in"),
+				new NodeEvent.NodeStartedEvent("delegate/research/", "search", "in"),
+				new NodeEvent.NodeFailedEvent("delegate/research/", "search", "in", new IllegalStateException()),
+				new AgentLifecycleEvent.AgentCompletedEvent("delegate/research/", "out"), completed("Done"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"), new StepStartedEvent("plan"),
+				new StepFinishedEvent("plan"), new StepStartedEvent("research"),
+				new StepStartedEvent("research/search"), new StepFinishedEvent("research/search"),
+				new StepFinishedEvent("research"), new RunFinishedEvent("thread", "run", null, "Done", null, null));
+	}
+
+	@Test
+	void openStepsAreFinishedWhenTheRunEnds() {
+		this.translator.steps("");
+		List<Event> events = translate(started(), new NodeEvent.NodeStartedEvent("", "outer", "in"),
+				new NodeEvent.NodeStartedEvent("sub/", "inner", "in"), interrupted("Sure?"));
+
+		assertThat(events).hasSize(6);
+		assertThat(events.subList(3, 5)).containsExactly(new StepFinishedEvent("sub/inner"),
+				new StepFinishedEvent("outer"));
+	}
+
+	@Test
+	void stepsAreNotPublishedByDefault() {
+		List<Event> events = translate(started(), new NodeEvent.NodeStartedEvent("", "plan", "in"),
+				new NodeEvent.NodeCompletedEvent("", "plan", "out"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"));
+	}
+
+	@Test
+	void stateChangesAreDeltasFromTheStateOfTheRequest() {
+		this.translator.state(Map.of("city", "Paris"));
+		List<Event> events = translate(started(), stateChanged("{\"city\":\"Lyon\"}"),
+				stateChanged("{\"city\":\"Lyon\"}"), stateChanged("{\"city\":\"Lyon\",\"days\":2}"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new StateDeltaEvent(List.of(new JsonPatchOperation("replace", "/city", "Lyon"))),
+				new StateDeltaEvent(List.of(new JsonPatchOperation("add", "/days", 2))));
+	}
+
+	@Test
+	void firstStateChangeWithoutStateInTheRequestIsASnapshot() {
+		List<Event> events = translate(started(), stateChanged("{\"city\":\"Lyon\"}"));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new StateSnapshotEvent(Map.of("city", "Lyon")));
+	}
+
+	@Test
+	void customEvent() {
+		List<Event> events = translate(started(), new AgUiRunEvent.Custom("", "progress", 50));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"), new CustomEvent("progress", 50));
 	}
 
 	@Test
@@ -401,6 +473,10 @@ class AgUiEventTranslatorTests {
 
 	private static AgentEvent toolFailed(String path, String name, String arguments, RuntimeException error) {
 		return new ToolEvent.ToolCallFailedEvent(path, name, arguments, error);
+	}
+
+	private static AgentEvent stateChanged(String json) {
+		return new AgUiRunEvent.StateChanged("", JsonMapper.shared().readTree(json));
 	}
 
 	private static AgentEvent interrupted(Object payload) {

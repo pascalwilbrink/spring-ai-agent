@@ -63,6 +63,8 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 	private BiFunction<Object, ExecutionContext, Interrupt> interruptConverter = (payload, context) -> Interrupts.of("",
 			payload);
 
+	private @Nullable Boolean messagesSnapshot;
+
 	private BiFunction<Resume, ExecutionContext, Object> resumeValueConverter = AgUiAgentBuilder::defaultResumeValue;
 
 	AgUiAgentBuilder(Agent<I, O> delegate) {
@@ -161,6 +163,19 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 	}
 
 	/**
+	 * Set whether the conversation is published as a {@code MESSAGES_SNAPSHOT} event when
+	 * the delegate completes, replacing the messages of the client: by default, with the
+	 * {@link HistoryMode#SERVER server history mode} only, so that the client gets the
+	 * conversation kept by the server, compacted for example.
+	 * @param messagesSnapshot whether the conversation is published
+	 * @return this builder
+	 */
+	public AgUiAgentBuilder<I, O> messagesSnapshot(boolean messagesSnapshot) {
+		this.messagesSnapshot = messagesSnapshot;
+		return self();
+	}
+
+	/**
 	 * Build the {@link AgUiAgent}.
 	 * @return the agent
 	 */
@@ -178,6 +193,10 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 
 	BiFunction<Object, ExecutionContext, Interrupt> interruptConverter() {
 		return this.interruptConverter;
+	}
+
+	boolean messagesSnapshot() {
+		return (this.messagesSnapshot != null) ? this.messagesSnapshot : this.historyMode == HistoryMode.SERVER;
 	}
 
 	BiFunction<Resume, ExecutionContext, Object> resumeValueConverter() {

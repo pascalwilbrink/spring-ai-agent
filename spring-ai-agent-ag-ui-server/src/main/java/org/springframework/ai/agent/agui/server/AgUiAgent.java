@@ -67,6 +67,11 @@ import org.springframework.util.Assert;
  * a graph agent: calling them interrupts the run with an interrupt per frontend tool call
  * of the round of tool calls, see {@link FrontendToolCalls}, and the results sent by the
  * client when resuming, together, are the results of the tool calls.
+ * <p>
+ * The request and the state shared with the client are available as an {@link AgUiRun}
+ * attribute. With the {@link HistoryMode#SERVER server history mode}, the conversation is
+ * published as a {@code MESSAGES_SNAPSHOT} event when the delegate completes, see
+ * {@link AgUiAgentBuilder#messagesSnapshot(boolean)}.
  *
  * @param <I> the input type of the delegate
  * @param <O> the output type of the delegate
@@ -77,6 +82,11 @@ import org.springframework.util.Assert;
 public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 
 	private static final String DELEGATE = "delegate";
+
+	/**
+	 * The path of the context of the delegate.
+	 */
+	static final String DELEGATE_PATH = DELEGATE + "/";
 
 	private static final ParameterizedTypeReference<RunAgentInput> INPUT_TYPE_REF = new ParameterizedTypeReference<>() {
 	};
@@ -98,6 +108,8 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 
 	private final BiFunction<Resume, ExecutionContext, Object> resumeValueConverter;
 
+	private final boolean messagesSnapshot;
+
 	AgUiAgent(AgUiAgentBuilder<I, O> builder) {
 		super(builder, INPUT_TYPE_REF, OUTPUT_TYPE_REF);
 		this.delegate = builder.delegate;
@@ -107,6 +119,7 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 		this.outputConverter = builder.outputConverter();
 		this.interruptConverter = builder.interruptConverter();
 		this.resumeValueConverter = builder.resumeValueConverter();
+		this.messagesSnapshot = builder.messagesSnapshot();
 	}
 
 	/**
@@ -120,6 +133,7 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 
 	@Override
 	protected Object execute(RunAgentInput input, ExecutionContext context) {
+		context.setAttribute(AgUiRun.KEY, new AgUiRun(context, input));
 		context.setAttribute(FrontendTools.KEY, new FrontendTools(context, input.tools()));
 		if (this.historyMode == HistoryMode.CLIENT) {
 			context.getConversation()
@@ -135,6 +149,7 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 		RunAgentInput input = context.consumeResumeValue(INPUT_TYPE_REF);
 		Assert.state(input != null && input.resume() != null && !input.resume().isEmpty(),
 				() -> "Resuming the run at '" + context.getPath() + "' requires an AG-UI request with resume entries");
+		context.setAttribute(AgUiRun.KEY, new AgUiRun(context, input));
 		context.setAttribute(FrontendTools.KEY, new FrontendTools(context, input.tools()));
 		Object value = resumeValue(input.resume(), context);
 		return invokeDelegate(() -> this.delegate.resumeNestedResult(context, DELEGATE, value).output(), context);
@@ -171,6 +186,10 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 					ex.getRunId(), ex.getPath());
 			converted.initCause(ex);
 			throw converted;
+		}
+		if (this.messagesSnapshot) {
+			context.getPipeline()
+				.publish(new AgUiRunEvent.MessagesSnapshot(context.getPath(), context.getConversation().getMessages()));
 		}
 		return this.outputConverter.apply(output, context);
 	}

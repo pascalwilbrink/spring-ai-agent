@@ -64,6 +64,7 @@ class AgUiToolCallTests {
 	void toolCallAndItsResultArePublished(String agentKind, boolean modelStreaming) {
 		Agent<RunAgentInput, Object> agent = AgUiAgent.builder(agent(agentKind)).build();
 		AgUiAgentAdapter adapter = AgUiAgentAdapter.builder(agent)
+			.steps(false)
 			.modelStreaming(modelStreaming)
 			.messageIdGenerator(() -> "m" + this.messageIds.incrementAndGet())
 			.build();

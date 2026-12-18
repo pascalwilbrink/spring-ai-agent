@@ -20,8 +20,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import com.agui.community.core.message.DeveloperMessage;
+import com.agui.community.core.message.FunctionCall;
 import com.agui.community.core.message.ReasoningMessage;
 import com.agui.community.core.message.ToolCall;
 import com.agui.community.core.message.ToolMessage;
@@ -87,6 +89,44 @@ final class MessageConverter {
 		}
 		flushToolResponses(toolResponses, result);
 		return result;
+	}
+
+	/**
+	 * Convert Spring AI messages to AG-UI messages, with generated ids.
+	 * <p>
+	 * Each response of a {@link ToolResponseMessage} is a tool message, and system
+	 * messages, holding the instructions of the agent, are dropped.
+	 * @param messages the Spring AI messages
+	 * @param idGenerator the generator of message ids
+	 * @return the AG-UI messages
+	 */
+	static List<com.agui.community.core.message.Message> toAgUiMessages(List<Message> messages,
+			Supplier<String> idGenerator) {
+		List<com.agui.community.core.message.Message> result = new ArrayList<>(messages.size());
+		for (Message message : messages) {
+			if (message instanceof UserMessage userMessage) {
+				result.add(new com.agui.community.core.message.UserMessage(idGenerator.get(), text(userMessage)));
+			}
+			else if (message instanceof AssistantMessage assistantMessage) {
+				List<ToolCall> toolCalls = new ArrayList<>(assistantMessage.getToolCalls().size());
+				for (AssistantMessage.ToolCall toolCall : assistantMessage.getToolCalls()) {
+					toolCalls.add(new ToolCall(toolCall.id(), new FunctionCall(toolCall.name(), toolCall.arguments())));
+				}
+				String text = assistantMessage.getText();
+				result.add(new com.agui.community.core.message.AssistantMessage(idGenerator.get(),
+						(text != null && !text.isEmpty()) ? text : null, null, toolCalls.isEmpty() ? null : toolCalls));
+			}
+			else if (message instanceof ToolResponseMessage toolResponseMessage) {
+				for (ToolResponse response : toolResponseMessage.getResponses()) {
+					result.add(new ToolMessage(idGenerator.get(), response.responseData(), response.id()));
+				}
+			}
+		}
+		return result;
+	}
+
+	private static String text(Message message) {
+		return (message.getText() != null) ? message.getText() : "";
 	}
 
 	private static AssistantMessage toAssistantMessage(com.agui.community.core.message.AssistantMessage message,

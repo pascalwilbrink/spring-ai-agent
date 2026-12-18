@@ -17,6 +17,8 @@
 package org.springframework.ai.agent.agui.server;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.agui.community.core.message.AssistantMessage;
 import com.agui.community.core.message.DeveloperMessage;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage.ToolResponse;
 
@@ -74,6 +77,29 @@ class MessageConverterTests {
 
 		assertThat(messages).extracting(Message::getMessageType, Message::getText)
 			.containsExactly(tuple(MessageType.SYSTEM, "Be brief"));
+	}
+
+	@Test
+	void springAiMessagesAreConvertedWithGeneratedIds() {
+		AtomicInteger ids = new AtomicInteger();
+		List<com.agui.community.core.message.Message> messages = MessageConverter.toAgUiMessages(
+				List.of(new SystemMessage("Be nice"), new org.springframework.ai.chat.messages.UserMessage("Weather?"),
+						org.springframework.ai.chat.messages.AssistantMessage.builder()
+							.content("")
+							.properties(Map.of())
+							.toolCalls(List.of(new org.springframework.ai.chat.messages.AssistantMessage.ToolCall(
+									"call-1", "function", "weather", "{}")))
+							.build(),
+						ToolResponseMessage.builder()
+							.responses(List.of(new ToolResponse("call-1", "weather", "Sunny")))
+							.build(),
+						new org.springframework.ai.chat.messages.AssistantMessage("Sunny")),
+				() -> "m" + ids.incrementAndGet());
+
+		assertThat(messages).containsExactly(new UserMessage("m1", "Weather?"),
+				new AssistantMessage("m2", null, null,
+						List.of(new ToolCall("call-1", new FunctionCall("weather", "{}")))),
+				new ToolMessage("m3", "Sunny", "call-1"), new AssistantMessage("m4", "Sunny", null, null));
 	}
 
 }

@@ -57,8 +57,10 @@ import org.springframework.util.Assert;
  * The events form a well-formed AG-UI stream: {@code RUN_STARTED}, the text and reasoning
  * messages of the model calls, the tool calls they request and the results of their
  * execution, then {@code RUN_FINISHED} with the output of the agent as result, or
- * {@code RUN_ERROR} if the run fails. An interrupted run finishes with an interrupt
- * outcome, see {@link AgUiAgent}.
+ * {@code RUN_ERROR} if the run fails. The nodes of graphs and the subagents are steps,
+ * unless {@link AgUiAgentAdapterBuilder#steps(boolean) disabled}, and the events
+ * published with an {@link AgUiRun}, like state changes, are published too. An
+ * interrupted run finishes with an interrupt outcome, see {@link AgUiAgent}.
  * <p>
  * A request with {@code resume} entries, answering the interrupts of an earlier run,
  * resumes that run, identified by the ids of the interrupts, with the request as resume
@@ -73,6 +75,8 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 
 	private final boolean modelStreaming;
 
+	private final boolean steps;
+
 	private final Supplier<String> messageIdGenerator;
 
 	private final Function<Throwable, String> errorMessageConverter;
@@ -84,6 +88,7 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 	AgUiAgentAdapter(AgUiAgentAdapterBuilder builder) {
 		this.delegate = builder.delegate;
 		this.modelStreaming = builder.modelStreaming;
+		this.steps = builder.steps;
 		this.messageIdGenerator = builder.messageIdGenerator;
 		this.errorMessageConverter = builder.errorMessageConverter;
 		this.toolErrorMessageConverter = builder.toolErrorMessageConverter;
@@ -114,6 +119,10 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 		AgUiEventTranslator translator = new AgUiEventTranslator(input.threadId(), input.runId(),
 				this.messageIdGenerator, this.errorMessageConverter, this.toolErrorMessageConverter,
 				toolNames(input.tools()));
+		translator.state(input.state());
+		if (this.steps) {
+			translator.steps((this.delegate instanceof AgUiAgent<?, ?>) ? AgUiAgent.DELEGATE_PATH : "");
+		}
 		Supplier<AgentRun<?>> runStarter;
 		List<Resume> resume = input.resume();
 		if (resume == null || resume.isEmpty()) {

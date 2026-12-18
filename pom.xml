@@ -32,6 +32,7 @@
 		<module>integration-tests</module>
 
 		<module>auto-configurations/a2a/spring-ai-agent-a2a-server-autoconfigure</module>
+		<module>auto-configurations/ag-ui/spring-ai-agent-ag-ui-server-autoconfigure</module>
 	</modules>
 
 	<organization>

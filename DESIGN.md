@@ -424,6 +424,25 @@ Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, STEP
   The next request resumes them together, the resume value of each interrupt being the result of its tool call, as is if it is a `String`, or else as JSON.
   Resuming executes the round of tool calls again: its other tool calls keep the ids of the assistant message sent by the client.
 - **Serialization.** `JacksonAgUiSerializer` reads and writes the AG-UI protocol types with a Jackson 3 `JsonMapper`.
+- **HTTP.** `AgUiWebMvcHandler` is a Spring Web MVC functional `HandlerFunction` serving an AG-UI agent: the body of a `POST` request is the `RunAgentInput`, and the response streams the events as server-sent events, each one with a JSON `data` line.
+  A request that cannot be read gets a `400 Bad Request` response, and the run is cancelled when the client goes away or the asynchronous request times out.
+
+### Serving an AG-UI agent with Spring Boot
+
+`spring-ai-agent-ag-ui-server-autoconfigure` serves each AG-UI `Agent` bean, typically an `AgUiAgentAdapter`, with an `AgUiWebMvcHandler`, in a servlet web application.
+
+```java
+@Bean
+AgUiAgentAdapter assistant(Agent<String, String> assistant) {
+    return AgUiAgentAdapter.of(AgUiAgent.builder(assistant)
+        .enable(new CheckpointFeature(checkpointStore))  // to resume interrupts and frontend tools
+        .build());
+}
+```
+
+- **Endpoints.** A single agent is served at `/ag-ui`, or at the `spring.ai.agent.ag-ui.path` property, and each of several agents at `/ag-ui/{beanName}`.
+- **Serialization.** The protocol types are serialized by the `Serializer` bean, a `JacksonAgUiSerializer` unless one is defined.
+- **Timeout.** A run is cancelled after the `spring.ai.agent.ag-ui.timeout` property, 10 minutes by default, longer than the default timeout of asynchronous requests of most servers, like 30 seconds for Tomcat.
 
 ## Features
 

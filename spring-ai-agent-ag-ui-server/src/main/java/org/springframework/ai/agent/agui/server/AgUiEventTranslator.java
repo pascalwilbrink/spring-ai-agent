@@ -86,9 +86,11 @@ import org.springframework.ai.chat.model.frame.ChatModelFrame;
  * interceptor, is published when it starts, with an id of its own.
  * <p>
  * An interrupted run finishes with an interrupt outcome. A tool call interrupted by an
- * {@link InteractionRequiredException}, like the call of a frontend tool, has no result,
- * and its id is the {@link Interrupt#toolCallId() tool call id} of the interrupt. The
- * results of frontend tools, which the client already has, are not published.
+ * {@link InteractionRequiredException} has no result, and its id is the
+ * {@link Interrupt#toolCallId() tool call id} of the interrupt. A run waiting for the
+ * results of frontend tool calls, executed by the client, finishes without outcome
+ * instead, the client finding the tool calls without result, and their results, which the
+ * client already has, are not published when the run is resumed.
  * <p>
  * When {@link #steps(String) enabled}, the nodes of graphs and the subagents are steps,
  * named after their path relative to the given root path. Changes of the state of an
@@ -127,6 +129,8 @@ final class AgUiEventTranslator {
 	// The last tool call interrupted by an InteractionRequiredException
 	private @Nullable ToolCallRef interruptedToolCall;
 
+	private @Nullable String runIdOfMessages;
+
 	// The path steps are relative to, or null if steps are not published
 	private @Nullable String stepRootPath;
 
@@ -162,6 +166,15 @@ final class AgUiEventTranslator {
 	 */
 	void steps(String rootPath) {
 		this.stepRootPath = rootPath;
+	}
+
+	/**
+	 * Prefix the ids of the assistant messages with the given run id, so that the request
+	 * sending back the results of the frontend tool calls of a message resumes the run.
+	 * @param runId the id of the run, the one of the interrupted run when resuming it
+	 */
+	void runIdOfMessages(String runId) {
+		this.runIdOfMessages = runId;
 	}
 
 	/**
@@ -260,6 +273,12 @@ final class AgUiEventTranslator {
 		else if (event instanceof RunEvent.RunFailedEvent runFailed) {
 			end(events);
 			events.add(new RunErrorEvent(this.errorMessageConverter.apply(runFailed.error())));
+		}
+		else if (event instanceof RunEvent.RunInterruptedEvent runInterrupted
+				&& runInterrupted.payload() instanceof FrontendToolCalls) {
+			end(events);
+			// The client finds the calls of its tools without result
+			events.add(new RunFinishedEvent(this.threadId, this.runId, null, null, null, null));
 		}
 		else if (event instanceof RunEvent.RunInterruptedEvent runInterrupted) {
 			end(events);
@@ -387,6 +406,14 @@ final class AgUiEventTranslator {
 		}
 	}
 
+	/**
+	 * Return a new id of assistant message.
+	 */
+	private String assistantMessageId() {
+		String id = this.messageIdGenerator.get();
+		return (this.runIdOfMessages != null) ? Interrupts.messageId(this.runIdOfMessages, id) : id;
+	}
+
 	private void toolCallRequested(String path, ModelCall modelCall, AssistantMessage.ToolCall toolCall,
 			List<Event> events) {
 		String id = (toolCall.id() != null && !toolCall.id().isEmpty()) ? toolCall.id() : this.messageIdGenerator.get();
@@ -400,7 +427,7 @@ final class AgUiEventTranslator {
 		ToolCallRef ref = take(this.requestedToolCalls, event.path(), event.name(), arguments);
 		if (ref == null) {
 			ref = new ToolCallRef(this.messageIdGenerator.get(), event.path(), event.name(), arguments);
-			publishToolCall(ref, null, events);
+			publishToolCall(ref, (this.runIdOfMessages != null) ? assistantMessageId() : null, events);
 		}
 		this.executingToolCalls.add(ref);
 	}
@@ -485,7 +512,7 @@ final class AgUiEventTranslator {
 			}
 			if (this.textMessageId == null) {
 				endReasoning(events);
-				this.textMessageId = AgUiEventTranslator.this.messageIdGenerator.get();
+				this.textMessageId = AgUiEventTranslator.this.assistantMessageId();
 				this.assistantMessageId = this.textMessageId;
 				this.textStreamed = true;
 				events.add(new TextMessageStartEvent(this.textMessageId, Role.ASSISTANT));
@@ -498,7 +525,7 @@ final class AgUiEventTranslator {
 				endText(events);
 			}
 			else if (!text.isEmpty()) {
-				String messageId = AgUiEventTranslator.this.messageIdGenerator.get();
+				String messageId = AgUiEventTranslator.this.assistantMessageId();
 				this.assistantMessageId = messageId;
 				events.add(new TextMessageStartEvent(messageId, Role.ASSISTANT));
 				events.add(new TextMessageContentEvent(messageId, text));
@@ -536,7 +563,7 @@ final class AgUiEventTranslator {
 
 		String assistantMessageId() {
 			if (this.assistantMessageId == null) {
-				this.assistantMessageId = AgUiEventTranslator.this.messageIdGenerator.get();
+				this.assistantMessageId = AgUiEventTranslator.this.assistantMessageId();
 			}
 			return this.assistantMessageId;
 		}

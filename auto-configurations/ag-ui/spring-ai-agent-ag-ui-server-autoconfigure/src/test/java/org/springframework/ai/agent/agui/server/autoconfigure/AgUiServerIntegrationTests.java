@@ -27,10 +27,12 @@ import com.agui.community.core.agent.RunAgentInput;
 import com.agui.community.core.event.Event;
 import com.agui.community.core.event.EventType;
 import com.agui.community.core.event.RunFinishedEvent;
-import com.agui.community.core.interrupt.Interrupt;
-import com.agui.community.core.interrupt.InterruptOutcome;
-import com.agui.community.core.interrupt.Resume;
-import com.agui.community.core.interrupt.ResumeStatus;
+import com.agui.community.core.event.ToolCallStartEvent;
+import com.agui.community.core.message.AssistantMessage;
+import com.agui.community.core.message.FunctionCall;
+import com.agui.community.core.message.Message;
+import com.agui.community.core.message.ToolCall;
+import com.agui.community.core.message.ToolMessage;
 import com.agui.community.core.message.UserMessage;
 import com.agui.community.core.tool.Tool;
 import com.agui.community.core.tool.ToolParameters;
@@ -79,7 +81,7 @@ class AgUiServerIntegrationTests {
 	void eventsOfARunAreStreamed() throws Exception {
 		this.chatModel.reply("Hello there");
 
-		HttpResponse<String> response = post(input("run-1", List.of(), List.of()));
+		HttpResponse<String> response = post(input("run-1", List.of(new UserMessage("1", "Hi")), List.of()));
 
 		assertThat(response.statusCode()).isEqualTo(200);
 		assertThat(response.headers().firstValue("Content-Type"))
@@ -92,15 +94,22 @@ class AgUiServerIntegrationTests {
 	}
 
 	@Test
-	void frontendToolCallIsResumedByAnotherRequest() throws Exception {
+	void frontendToolCallIsResumedByAnotherRequestWithItsResult() throws Exception {
 		this.chatModel.replyWithToolCall("confirm", "{\"question\":\"Book it?\"}").reply("Booked");
 
-		List<Event> events = events(post(input("run-2", List.of(CONFIRM_TOOL), List.of())));
-		RunFinishedEvent interrupted = (RunFinishedEvent) events.get(events.size() - 1);
-		Interrupt interrupt = ((InterruptOutcome) interrupted.outcome()).interrupts().get(0);
-		assertThat(interrupt.reason()).isEqualTo("tool_call");
-		List<Event> resumed = events(post(input("run-3", List.of(CONFIRM_TOOL),
-				List.of(new Resume(interrupt.id(), ResumeStatus.RESOLVED, Map.of("confirmed", true))))));
+		List<Event> events = events(post(input("run-2", List.of(new UserMessage("1", "Hi")), List.of(CONFIRM_TOOL))));
+		assertThat(events).last().isEqualTo(new RunFinishedEvent("thread", "run-2", null, null, null, null));
+		ToolCallStartEvent toolCall = events.stream()
+			.filter(ToolCallStartEvent.class::isInstance)
+			.map(ToolCallStartEvent.class::cast)
+			.findFirst()
+			.orElseThrow();
+		List<Message> messages = List.of(new UserMessage("1", "Hi"),
+				new AssistantMessage(toolCall.parentMessageId(), null, null,
+						List.of(new ToolCall(toolCall.toolCallId(),
+								new FunctionCall("confirm", "{\"question\":\"Book it?\"}")))),
+				new ToolMessage("3", "{\"confirmed\":true}", toolCall.toolCallId()));
+		List<Event> resumed = events(post(input("run-3", messages, List.of(CONFIRM_TOOL))));
 
 		assertThat(resumed).last().isEqualTo(new RunFinishedEvent("thread", "run-3", null, "Booked", null, null));
 	}
@@ -133,9 +142,8 @@ class AgUiServerIntegrationTests {
 			.toList();
 	}
 
-	private static RunAgentInput input(String runId, List<Tool> tools, List<Resume> resume) {
-		return new RunAgentInput("thread", runId, null, List.of(new UserMessage("1", "Hi")), tools, List.of(), null,
-				resume);
+	private static RunAgentInput input(String runId, List<Message> messages, List<Tool> tools) {
+		return new RunAgentInput("thread", runId, null, messages, tools, List.of(), null);
 	}
 
 	@SpringBootConfiguration

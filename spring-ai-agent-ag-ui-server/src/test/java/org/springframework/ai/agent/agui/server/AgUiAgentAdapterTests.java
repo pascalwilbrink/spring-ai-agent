@@ -76,8 +76,8 @@ class AgUiAgentAdapterTests {
 		List<Event> events = TestSubscriber.collect(adapter.run(INPUT));
 
 		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
-				new TextMessageStartEvent("m1", Role.ASSISTANT), new TextMessageContentEvent("m1", "Hello"),
-				new TextMessageContentEvent("m1", " there"), new TextMessageEndEvent("m1"),
+				new TextMessageStartEvent("run#m1", Role.ASSISTANT), new TextMessageContentEvent("run#m1", "Hello"),
+				new TextMessageContentEvent("run#m1", " there"), new TextMessageEndEvent("run#m1"),
 				new RunFinishedEvent("thread", "run", null, "Hello there", null, null));
 	}
 
@@ -89,8 +89,9 @@ class AgUiAgentAdapterTests {
 		List<Event> events = TestSubscriber.collect(adapter.run(INPUT));
 
 		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
-				new TextMessageStartEvent("m1", Role.ASSISTANT), new TextMessageContentEvent("m1", "Hello there"),
-				new TextMessageEndEvent("m1"), new RunFinishedEvent("thread", "run", null, "Hello there", null, null));
+				new TextMessageStartEvent("run#m1", Role.ASSISTANT),
+				new TextMessageContentEvent("run#m1", "Hello there"), new TextMessageEndEvent("run#m1"),
+				new RunFinishedEvent("thread", "run", null, "Hello there", null, null));
 	}
 
 	@Test

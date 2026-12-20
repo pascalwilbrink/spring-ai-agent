@@ -16,6 +16,8 @@
 
 package org.springframework.ai.agent.agui.server;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -24,6 +26,7 @@ import com.agui.community.core.event.Event;
 import com.agui.community.core.event.EventType;
 import com.agui.community.core.event.RunErrorEvent;
 import com.agui.community.core.event.RunFinishedEvent;
+import com.agui.community.core.event.ToolCallArgsEvent;
 import com.agui.community.core.event.ToolCallStartEvent;
 import com.agui.community.core.interrupt.Interrupt;
 import com.agui.community.core.interrupt.InterruptOutcome;
@@ -32,6 +35,7 @@ import com.agui.community.core.interrupt.ResumeStatus;
 import com.agui.community.core.message.FunctionCall;
 import com.agui.community.core.message.Message;
 import com.agui.community.core.message.ToolCall;
+import com.agui.community.core.message.ToolMessage;
 import com.agui.community.core.message.UserMessage;
 import com.agui.community.core.tool.Tool;
 import com.agui.community.core.tool.ToolParameters;
@@ -149,7 +153,7 @@ class AgUiInterruptTests {
 
 	@ParameterizedTest
 	@ValueSource(booleans = { true, false })
-	void frontendToolCallInterruptsTheRunAndItsResultResumesIt(boolean modelStreaming) {
+	void frontendToolCallFinishesTheRunAndItsResultResumesIt(boolean modelStreaming) {
 		ScriptedChatModel chatModel = new ScriptedChatModel().replyWithToolCall("confirm", CONFIRM_ARGUMENTS)
 			.reply("Flight booked");
 		AgUiAgentAdapter adapter = AgUiAgentAdapter.builder(assistant(chatModel))
@@ -165,21 +169,16 @@ class AgUiInterruptTests {
 				assertThat(callback.getToolDefinition().name()).isEqualTo("confirm");
 				assertThat(callback.getToolDefinition().inputSchema()).contains("\"question\"");
 			});
-		assertThat(events).filteredOn(ToolCallStartEvent.class::isInstance)
-			.singleElement()
-			.isInstanceOfSatisfying(ToolCallStartEvent.class,
-					start -> assertThat(start.toolCallId()).isEqualTo("call-1"));
 		assertThat(events).noneMatch(event -> event.type() == EventType.TOOL_CALL_RESULT);
-		Interrupt interrupt = interrupt(events);
-		assertThat(interrupt.reason()).isEqualTo("tool_call");
-		assertThat(interrupt.toolCallId()).isEqualTo("call-1");
-		assertThat(interrupt.metadata()).isEqualTo(Map.of("toolName", "confirm", "arguments", CONFIRM_ARGUMENTS));
+		com.agui.community.core.message.AssistantMessage toolCalls = pendingToolCalls(events, "run-1");
+		assertThat(toolCalls.id()).startsWith("run-1#");
+		assertThat(toolCalls.toolCalls())
+			.containsExactly(new ToolCall("call-1", new FunctionCall("confirm", CONFIRM_ARGUMENTS)));
 
-		List<Message> messages = List.of(new UserMessage("1", "Book a flight"),
-				assistantMessage(new ToolCall("call-1", new FunctionCall("confirm", CONFIRM_ARGUMENTS))));
-		Resume resume = new Resume(interrupt.id(), ResumeStatus.RESOLVED, Map.of("confirmed", true));
+		List<Message> messages = List.of(MESSAGES.get(0), toolCalls,
+				new ToolMessage("3", "{\"confirmed\":true}", "call-1"));
 		List<Event> resumed = TestSubscriber
-			.collect(adapter.run(input("run-2", messages, List.of(CONFIRM_TOOL), List.of(resume))));
+			.collect(adapter.run(input("run-2", messages, List.of(CONFIRM_TOOL), List.of())));
 
 		// The client already has the frontend tool call and its result
 		assertThat(resumed).noneMatch(
@@ -195,19 +194,20 @@ class AgUiInterruptTests {
 	}
 
 	@Test
-	void frontendToolCallsOfARoundAreInterruptsResumedTogether() {
+	void frontendToolCallsOfARoundAreResumedTogether() {
 		AssistantMessage reply = twoConfirmCalls();
 		ScriptedChatModel chatModel = new ScriptedChatModel().reply(reply).reply("Both answered");
 		AgUiAgentAdapter adapter = AgUiAgentAdapter.of(assistant(chatModel));
 
-		List<Interrupt> interrupts = interrupts(
-				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))));
+		com.agui.community.core.message.AssistantMessage toolCalls = pendingToolCalls(
+				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))),
+				"run-1");
 
-		assertThat(interrupts).extracting(Interrupt::toolCallId).containsExactly("call-a", "call-b");
-		assertThat(interrupts).extracting(Interrupt::id).allSatisfy(id -> assertThat(id).startsWith("run-1#"));
-		List<Event> resumed = TestSubscriber.collect(adapter.run(input("run-2", MESSAGES, List.of(CONFIRM_TOOL),
-				List.of(new Resume(interrupts.get(1).id(), ResumeStatus.RESOLVED, "yes B"),
-						new Resume(interrupts.get(0).id(), ResumeStatus.RESOLVED, "yes A")))));
+		assertThat(toolCalls.toolCalls()).extracting(ToolCall::id).containsExactly("call-a", "call-b");
+		List<Message> messages = List.of(MESSAGES.get(0), toolCalls, new ToolMessage("3", "yes B", "call-b"),
+				new ToolMessage("4", "yes A", "call-a"));
+		List<Event> resumed = TestSubscriber
+			.collect(adapter.run(input("run-2", messages, List.of(CONFIRM_TOOL), List.of())));
 
 		assertThat(resumed).last()
 			.isEqualTo(new RunFinishedEvent("thread", "run-2", null, "Both answered", null, null));
@@ -220,16 +220,50 @@ class AgUiInterruptTests {
 	}
 
 	@Test
-	void frontendToolCallsResumedPartiallyInterruptTheRunAgain() {
+	void frontendToolCallsAnsweredPartiallyFinishTheRunAgain() {
 		AssistantMessage reply = twoConfirmCalls();
-		AgUiAgentAdapter adapter = AgUiAgentAdapter.of(assistant(new ScriptedChatModel().reply(reply)));
+		ScriptedChatModel chatModel = new ScriptedChatModel().reply(reply).reply("Both answered");
+		AgUiAgentAdapter adapter = AgUiAgentAdapter.of(assistant(chatModel));
 
-		List<Interrupt> interrupts = interrupts(
-				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))));
-		List<Interrupt> remaining = interrupts(TestSubscriber.collect(adapter.run(input("run-2", MESSAGES,
-				List.of(CONFIRM_TOOL), List.of(new Resume(interrupts.get(0).id(), ResumeStatus.RESOLVED, "yes A"))))));
+		com.agui.community.core.message.AssistantMessage toolCalls = pendingToolCalls(
+				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))),
+				"run-1");
+		List<Event> partial = TestSubscriber.collect(
+				adapter.run(input("run-2", List.of(MESSAGES.get(0), toolCalls, new ToolMessage("3", "yes A", "call-a")),
+						List.of(CONFIRM_TOOL), List.of())));
 
-		assertThat(remaining).extracting(Interrupt::toolCallId).containsExactly("call-b");
+		assertThat(partial).noneMatch(event -> event.type() == EventType.TOOL_CALL_START);
+		assertThat(partial).last().isEqualTo(new RunFinishedEvent("thread", "run-2", null, null, null, null));
+		List<Event> resumed = TestSubscriber.collect(
+				adapter.run(input("run-3", List.of(MESSAGES.get(0), toolCalls, new ToolMessage("3", "yes A", "call-a"),
+						new ToolMessage("4", "yes B", "call-b")), List.of(CONFIRM_TOOL), List.of())));
+
+		assertThat(resumed).last()
+			.isEqualTo(new RunFinishedEvent("thread", "run-3", null, "Both answered", null, null));
+	}
+
+	@Test
+	void frontendToolCallsOfAResumedRunAreResumedAsTheOnesOfTheInterruptedRun() {
+		ScriptedChatModel chatModel = new ScriptedChatModel().replyWithToolCall("confirm", CONFIRM_ARGUMENTS)
+			.replyWithToolCall("confirm", "{\"question\":\"Pay now?\"}")
+			.reply("Flight paid");
+		AgUiAgentAdapter adapter = AgUiAgentAdapter.of(assistant(chatModel));
+
+		com.agui.community.core.message.AssistantMessage first = pendingToolCalls(
+				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))),
+				"run-1");
+		List<Message> messages = List.of(MESSAGES.get(0), first, new ToolMessage("3", "yes", "call-1"));
+		com.agui.community.core.message.AssistantMessage second = pendingToolCalls(
+				TestSubscriber.collect(adapter.run(input("run-2", messages, List.of(CONFIRM_TOOL), List.of()))),
+				"run-2");
+
+		assertThat(second.id()).startsWith("run-1#");
+		List<Message> allMessages = List.of(MESSAGES.get(0), first, new ToolMessage("3", "yes", "call-1"), second,
+				new ToolMessage("5", "paid", "call-2"));
+		List<Event> resumed = TestSubscriber
+			.collect(adapter.run(input("run-3", allMessages, List.of(CONFIRM_TOOL), List.of())));
+
+		assertThat(resumed).last().isEqualTo(new RunFinishedEvent("thread", "run-3", null, "Flight paid", null, null));
 	}
 
 	@Test
@@ -272,15 +306,17 @@ class AgUiInterruptTests {
 	}
 
 	@Test
-	void interruptWithoutCheckpointsCannotBeResumed() {
+	void frontendToolCallsWithoutCheckpointsCannotBeResumed() {
 		ScriptedChatModel chatModel = new ScriptedChatModel().replyWithToolCall("confirm", CONFIRM_ARGUMENTS);
 		AgUiAgentAdapter adapter = AgUiAgentAdapter
 			.of(AgUiAgent.builder(ModelGraphAgent.builder(ToolCallLoop.create(), chatModel).build()).build());
 
-		Interrupt interrupt = interrupt(
-				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))));
-		List<Event> resumed = TestSubscriber.collect(adapter.run(input("run-2", MESSAGES, List.of(CONFIRM_TOOL),
-				List.of(new Resume(interrupt.id(), ResumeStatus.RESOLVED, "yes")))));
+		com.agui.community.core.message.AssistantMessage toolCalls = pendingToolCalls(
+				TestSubscriber.collect(adapter.run(input("run-1", MESSAGES, List.of(CONFIRM_TOOL), List.of()))),
+				"run-1");
+		List<Event> resumed = TestSubscriber.collect(
+				adapter.run(input("run-2", List.of(MESSAGES.get(0), toolCalls, new ToolMessage("3", "yes", "call-1")),
+						List.of(CONFIRM_TOOL), List.of())));
 
 		assertThat(resumed).last().isInstanceOf(RunErrorEvent.class);
 	}
@@ -321,8 +357,26 @@ class AgUiInterruptTests {
 			.build();
 	}
 
-	private static com.agui.community.core.message.AssistantMessage assistantMessage(ToolCall toolCall) {
-		return new com.agui.community.core.message.AssistantMessage("2", null, null, List.of(toolCall));
+	/**
+	 * Return the assistant message calling frontend tools, as built by the client from
+	 * the events of a run waiting for their results.
+	 */
+	private static com.agui.community.core.message.AssistantMessage pendingToolCalls(List<Event> events, String runId) {
+		assertThat(events).last().isEqualTo(new RunFinishedEvent("thread", runId, null, null, null, null));
+		Map<String, String> arguments = new LinkedHashMap<>();
+		String messageId = null;
+		for (Event event : events) {
+			if (event instanceof ToolCallStartEvent start) {
+				messageId = start.parentMessageId();
+				arguments.put(start.toolCallId(), "");
+			}
+			else if (event instanceof ToolCallArgsEvent args) {
+				arguments.merge(args.toolCallId(), args.delta(), String::concat);
+			}
+		}
+		List<ToolCall> toolCalls = new ArrayList<>();
+		arguments.forEach((id, args) -> toolCalls.add(new ToolCall(id, new FunctionCall("confirm", args))));
+		return new com.agui.community.core.message.AssistantMessage(messageId, null, null, toolCalls);
 	}
 
 	private static Interrupt interrupt(List<Event> events) {

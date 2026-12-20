@@ -27,6 +27,6 @@ import org.jspecify.annotations.Nullable;
  * @author Pascal Wilbrink
  * @see FrontendToolCalls
  */
-public record FrontendToolCall(@Nullable String id, String name, String arguments) {
+record FrontendToolCall(@Nullable String id, String name, String arguments) {
 
 }

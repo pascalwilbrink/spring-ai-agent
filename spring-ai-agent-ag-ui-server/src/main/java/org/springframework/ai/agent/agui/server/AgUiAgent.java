@@ -16,10 +16,7 @@
 
 package org.springframework.ai.agent.agui.server;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
@@ -64,9 +61,11 @@ import org.springframework.util.Assert;
  * The tools of the request are frontend tools, offered to the model calls of the
  * delegate, if it runs the model with a
  * {@link org.springframework.ai.agent.ModelExecutionContext ModelExecutionContext}, like
- * a graph agent: calling them interrupts the run with an interrupt per frontend tool call
- * of the round of tool calls, see {@link FrontendToolCalls}, and the results sent by the
- * client when resuming, together, are the results of the tool calls.
+ * a graph agent: calling them interrupts the run, which finishes without outcome, leaving
+ * the frontend tool calls of the round of tool calls without result. The client executes
+ * them and sends their results as tool messages ending the messages of a new request,
+ * which resumes the run, also requiring a {@code CheckpointFeature}: they are the results
+ * of the tool calls.
  * <p>
  * The request and the state shared with the client are available as an {@link AgUiRun}
  * attribute. With the {@link HistoryMode#SERVER server history mode}, the conversation is
@@ -147,33 +146,29 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 	protected Object resume(ExecutionContext context) {
 		context.restoreResumeState(ResumeState.class);
 		RunAgentInput input = context.consumeResumeValue(INPUT_TYPE_REF);
-		Assert.state(input != null && input.resume() != null && !input.resume().isEmpty(),
-				() -> "Resuming the run at '" + context.getPath() + "' requires an AG-UI request with resume entries");
+		Assert.state(input != null, () -> "Resuming the run at '" + context.getPath() + "' requires an AG-UI request");
 		context.setAttribute(AgUiRun.KEY, new AgUiRun(context, input));
 		context.setAttribute(FrontendTools.KEY, new FrontendTools(context, input.tools()));
-		Object value = resumeValue(input.resume(), context);
+		Object value = resumeValue(input, context);
 		return invokeDelegate(() -> this.delegate.resumeNestedResult(context, DELEGATE, value).output(), context);
 	}
 
 	/**
-	 * Return the resume value of the delegate: the results of the frontend tool calls, or
-	 * the value converted from the single resume entry.
+	 * Return the resume value of the delegate: the value converted from the single resume
+	 * entry of the request, or else the results of the frontend tool calls in its tool
+	 * messages.
 	 */
-	private Object resumeValue(List<Resume> resume, ExecutionContext context) {
-		Map<String, String> toolResults = new LinkedHashMap<>();
-		for (Resume entry : resume) {
-			String toolCallKey = Interrupts.toolCallKey(entry.interruptId());
-			if (toolCallKey != null) {
-				toolResults.put(toolCallKey,
-						FrontendTools.toResult(this.resumeValueConverter.apply(entry, context), context));
-			}
+	private Object resumeValue(RunAgentInput input, ExecutionContext context) {
+		List<Resume> resume = input.resume();
+		if (resume != null && !resume.isEmpty()) {
+			Assert.state(resume.size() == 1, () -> "Resuming the run at '" + context.getPath() + "' with "
+					+ resume.size() + " resume entries, while it has a single interrupt");
+			return this.resumeValueConverter.apply(resume.get(0), context);
 		}
-		if (toolResults.size() == resume.size()) {
-			return new FrontendTools.FrontendToolResults(toolResults);
-		}
-		Assert.state(resume.size() == 1, () -> "Resuming the run at '" + context.getPath() + "' with " + resume.size()
-				+ " resume entries, while only the interrupts of frontend tool calls are resumed together");
-		return this.resumeValueConverter.apply(resume.get(0), context);
+		FrontendTools.FrontendToolResults results = ToolResultMessages.results(input.messages());
+		Assert.state(!results.results().isEmpty(), () -> "Resuming the run at '" + context.getPath()
+				+ "' requires an AG-UI request with resume entries or the results of its frontend tool calls");
+		return results;
 	}
 
 	private Object invokeDelegate(Supplier<O> invocation, ExecutionContext context) {
@@ -182,8 +177,13 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 			output = invocation.get();
 		}
 		catch (InteractionRequiredException ex) {
-			InteractionRequiredException converted = new InteractionRequiredException(interrupts(ex, context),
-					ex.getRunId(), ex.getPath());
+			if (ex.getPayload() instanceof FrontendToolCalls) {
+				throw ex;
+			}
+			Interrupt interrupt = Interrupts.withId(this.interruptConverter.apply(ex.getPayload(), context),
+					Interrupts.id(ex.getRunId()));
+			InteractionRequiredException converted = new InteractionRequiredException(interrupt, ex.getRunId(),
+					ex.getPath());
 			converted.initCause(ex);
 			throw converted;
 		}
@@ -192,27 +192,6 @@ public class AgUiAgent<I, O> extends AbstractAgent<RunAgentInput, Object> {
 				.publish(new AgUiRunEvent.MessagesSnapshot(context.getPath(), context.getConversation().getMessages()));
 		}
 		return this.outputConverter.apply(output, context);
-	}
-
-	/**
-	 * Convert the payload of an interruption to AG-UI interrupts, one per frontend tool
-	 * call waiting for its result.
-	 */
-	private List<Interrupt> interrupts(InteractionRequiredException ex, ExecutionContext context) {
-		if (ex.getPayload() instanceof FrontendToolCalls toolCalls) {
-			List<Interrupt> interrupts = new ArrayList<>(toolCalls.toolCalls().size());
-			for (FrontendToolCall toolCall : toolCalls.toolCalls()) {
-				Interrupt interrupt = Interrupts.withId(this.interruptConverter.apply(toolCall, context),
-						Interrupts.toolCallId(ex.getRunId(), FrontendTools.key(toolCall)));
-				if (interrupt.toolCallId() == null && toolCall.id() != null) {
-					interrupt = Interrupts.withToolCallId(interrupt, toolCall.id());
-				}
-				interrupts.add(interrupt);
-			}
-			return interrupts;
-		}
-		return List.of(Interrupts.withId(this.interruptConverter.apply(ex.getPayload(), context),
-				Interrupts.id(ex.getRunId())));
 	}
 
 	/**

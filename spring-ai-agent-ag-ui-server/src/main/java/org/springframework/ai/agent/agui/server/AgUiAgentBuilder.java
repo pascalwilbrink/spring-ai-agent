@@ -127,13 +127,10 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 	 * Set how the payload of an
 	 * {@link org.springframework.ai.agent.InteractionRequiredException} thrown by the
 	 * delegate is converted to the AG-UI interrupt finishing the run, whose id is
-	 * replaced by one identifying the interrupted run. The payload of the interruption by
-	 * frontend tool calls, {@link FrontendToolCalls}, is converted to an interrupt per
-	 * {@link FrontendToolCall}. By default, a {@link FrontendToolCall} is a
-	 * {@code tool_call} interrupt with its id as tool call id, and the name and the
-	 * arguments of the tool as metadata, a {@code String} is the message of an
-	 * {@code input_required} interrupt, an {@link Interrupt} is kept, and other payloads
-	 * are the metadata of an {@code input_required} interrupt.
+	 * replaced by one identifying the interrupted run. The calls of frontend tools are
+	 * not interrupts: they finish the run without outcome. By default, a {@code String}
+	 * is the message of an {@code input_required} interrupt, an {@link Interrupt} is
+	 * kept, and other payloads are the metadata of an {@code input_required} interrupt.
 	 * @param interruptConverter the interrupt converter
 	 * @return this builder
 	 */
@@ -150,8 +147,7 @@ public class AgUiAgentBuilder<I, O> extends AbstractAgentBuilder<AgUiAgentBuilde
 	 * an interrupt node. By default, the resume value is the payload of a resolved
 	 * interrupt, deserialized from JSON to maps, lists and scalar values, or an empty
 	 * string without payload, and a message telling that the user cancelled the request
-	 * for a cancelled interrupt. The result of a frontend tool call is the resume value
-	 * of its interrupt, or its JSON if it is not a {@code String}.
+	 * for a cancelled interrupt.
 	 * @param resumeValueConverter the resume value converter
 	 * @return this builder
 	 */

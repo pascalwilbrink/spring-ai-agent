@@ -16,7 +16,6 @@
 
 package org.springframework.ai.agent.agui.server;
 
-import java.util.List;
 import java.util.Map;
 
 import com.agui.community.core.interrupt.Interrupt;
@@ -40,22 +39,20 @@ class InterruptsTests {
 		String id = Interrupts.id(RUN_ID);
 
 		assertThat(Interrupts.runId(id)).isEqualTo("run#1");
-		assertThat(Interrupts.toolCallKey(id)).isNull();
 	}
 
 	@Test
-	void toolCallInterruptIdIdentifiesTheRunAndTheToolCall() {
-		String id = Interrupts.toolCallId(RUN_ID, "call#1");
+	void messageIdIdentifiesTheRun() {
+		String id = Interrupts.messageId("run#1", "message#1");
 
+		assertThat(id).isEqualTo("run#1#message_1");
 		assertThat(Interrupts.runId(id)).isEqualTo("run#1");
-		assertThat(Interrupts.toolCallKey(id)).isEqualTo("call#1");
 	}
 
 	@Test
 	void unknownInterruptIdIdentifiesNothing() {
 		assertThat(Interrupts.runId("unknown")).isNull();
 		assertThat(Interrupts.runId(null)).isNull();
-		assertThat(Interrupts.toolCallKey("run#t.!!")).isNull();
 	}
 
 	@Test
@@ -63,19 +60,15 @@ class InterruptsTests {
 		assertThat(Interrupts.of("id", "Sure?")).isEqualTo(new Interrupt("id", "input_required", "Sure?"));
 		assertThat(Interrupts.of("id", Map.of("amount", 3)))
 			.isEqualTo(new Interrupt("id", "input_required", null, null, null, null, Map.of("amount", 3)));
-		assertThat(Interrupts.of("id", new FrontendToolCall("call-1", "confirm", "{}"))).isEqualTo(new Interrupt("id",
-				"tool_call", null, "call-1", null, null, Map.of("toolName", "confirm", "arguments", "{}")));
 		assertThat(Interrupts.of("id", new Interrupt("other", "custom", "Hi")))
 			.isEqualTo(new Interrupt("id", "custom", "Hi"));
 	}
 
 	@Test
 	void interruptsOfARunInterruptedEventPayload() {
-		Interrupt first = new Interrupt("a", "custom", "A");
-		Interrupt second = new Interrupt("b", "custom", "B");
+		Interrupt custom = new Interrupt("a", "custom", "A");
 
-		assertThat(Interrupts.of(RUN_ID, first)).containsExactly(first);
-		assertThat(Interrupts.of(RUN_ID, List.of(first, second))).containsExactly(first, second);
+		assertThat(Interrupts.of(RUN_ID, custom)).containsExactly(custom);
 		assertThat(Interrupts.of(RUN_ID, "Sure?")).singleElement()
 			.satisfies(interrupt -> assertThat(Interrupts.runId(interrupt.id())).isEqualTo("run#1"));
 	}

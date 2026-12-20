@@ -308,20 +308,33 @@ class AgUiEventTranslatorTests {
 
 	@Test
 	void toolCallInterruptingTheRunHasNoResultAndIsTheToolCallOfTheInterrupt() {
-		Interrupt interrupt = Interrupts.of("run#1", new FrontendToolCall(null, "confirm", PARIS));
-		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "confirm", PARIS),
-				callCompleted(""), toolStarted("", "confirm", PARIS),
-				toolFailed("", "confirm", PARIS, new InteractionRequiredException(
-						new FrontendToolCall(null, "confirm", PARIS), RUN_ID, "confirm")),
+		Interrupt interrupt = new Interrupt("run#1", "input_required", "Sure?");
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "book", PARIS),
+				callCompleted(""), toolStarted("", "book", PARIS),
+				toolFailed("", "book", PARIS, new InteractionRequiredException(interrupt, RUN_ID, "book")),
 				interrupted(interrupt));
 
 		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
-				new ToolCallStartEvent("call-1", "confirm", "m1", null, null), new ToolCallArgsEvent("call-1", PARIS),
+				new ToolCallStartEvent("call-1", "book", "m1", null, null), new ToolCallArgsEvent("call-1", PARIS),
 				new ToolCallEndEvent("call-1"),
 				new RunFinishedEvent("thread", "run",
 						new InterruptOutcome(List.of(Interrupts.withToolCallId(interrupt, "call-1"))), null, null,
 						null));
-		assertThat(interrupt.metadata()).isEqualTo(Map.of("toolName", "confirm", "arguments", PARIS));
+	}
+
+	@Test
+	void runWaitingForFrontendToolCallsFinishesWithoutOutcomeAndMessagesIdentifyTheRun() {
+		this.translator.runIdOfMessages("first");
+		FrontendToolCalls toolCalls = new FrontendToolCalls(List.of(new FrontendToolCall("call-1", "confirm", PARIS)));
+		List<Event> events = translate(started(), callStarted(""), toolCallFrame("", "call-1", "confirm", PARIS),
+				callCompleted(""), toolStarted("", "confirm", PARIS),
+				toolFailed("", "confirm", PARIS, new InteractionRequiredException(toolCalls, RUN_ID, "confirm")),
+				interrupted(toolCalls));
+
+		assertThat(events).containsExactly(new RunStartedEvent("thread", "run"),
+				new ToolCallStartEvent("call-1", "confirm", "first#m1", null, null),
+				new ToolCallArgsEvent("call-1", PARIS), new ToolCallEndEvent("call-1"),
+				new RunFinishedEvent("thread", "run", null, null, null, null));
 	}
 
 	@Test

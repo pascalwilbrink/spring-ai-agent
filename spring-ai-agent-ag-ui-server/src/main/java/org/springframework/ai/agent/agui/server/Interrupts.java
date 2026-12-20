@@ -16,12 +16,7 @@
 
 package org.springframework.ai.agent.agui.server;
 
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import com.agui.community.core.interrupt.Interrupt;
@@ -31,17 +26,13 @@ import org.springframework.ai.agent.RunIdentification;
 
 /**
  * Helpers for the AG-UI interrupts of runs. The id of an interrupt identifies the
- * interrupted run, so that a later AG-UI request, with another run id, resumes it, and
- * the frontend tool call it waits for, if any.
+ * interrupted run, so that a later AG-UI request, with another run id, resumes it. So
+ * does the id of the assistant message calling frontend tools, so that a later request
+ * with their results resumes the run.
  *
  * @author Pascal Wilbrink
  */
 final class Interrupts {
-
-	/**
-	 * The reason of the interrupt of a frontend tool call.
-	 */
-	static final String TOOL_CALL_REASON = "tool_call";
 
 	/**
 	 * The reason of other interrupts.
@@ -49,8 +40,6 @@ final class Interrupts {
 	static final String INPUT_REQUIRED_REASON = "input_required";
 
 	private static final char SEPARATOR = '#';
-
-	private static final String TOOL_CALL_PREFIX = "t.";
 
 	private Interrupts() {
 	}
@@ -65,21 +54,20 @@ final class Interrupts {
 	}
 
 	/**
-	 * Create the interrupt id of a frontend tool call of the given run.
-	 * @param runId the interrupted run
-	 * @param toolCallKey the key of the frontend tool call, see
-	 * {@link FrontendTools#key(FrontendToolCall)}
-	 * @return the id
+	 * Create the id of a message of the given run, from which the run is found when the
+	 * client sends it back.
+	 * @param runId the id of the run
+	 * @param id a unique id
+	 * @return the message id
 	 */
-	static String toolCallId(RunIdentification runId, String toolCallKey) {
-		return runId.runId() + SEPARATOR + TOOL_CALL_PREFIX
-				+ Base64.getUrlEncoder().withoutPadding().encodeToString(toolCallKey.getBytes(StandardCharsets.UTF_8));
+	static String messageId(String runId, String id) {
+		return runId + SEPARATOR + id.replace(SEPARATOR, '_');
 	}
 
 	/**
-	 * Return the id of the run interrupted by the given interrupt, or {@code null} if the
-	 * interrupt id was not created by this class.
-	 * @param interruptId the interrupt id
+	 * Return the id of the run interrupted by the given interrupt, or of the run of the
+	 * given message, or {@code null} if the id was not created by this class.
+	 * @param interruptId the interrupt or message id
 	 * @return the run id
 	 */
 	static @Nullable String runId(@Nullable String interruptId) {
@@ -91,32 +79,8 @@ final class Interrupts {
 	}
 
 	/**
-	 * Return the key of the frontend tool call the given interrupt waits for, or
-	 * {@code null} if it is not the interrupt of a frontend tool call.
-	 * @param interruptId the interrupt id
-	 * @return the key of the tool call
-	 */
-	static @Nullable String toolCallKey(@Nullable String interruptId) {
-		if (interruptId == null) {
-			return null;
-		}
-		String suffix = interruptId.substring(interruptId.lastIndexOf(SEPARATOR) + 1);
-		if (!suffix.startsWith(TOOL_CALL_PREFIX)) {
-			return null;
-		}
-		try {
-			return new String(Base64.getUrlDecoder().decode(suffix.substring(TOOL_CALL_PREFIX.length())),
-					StandardCharsets.UTF_8);
-		}
-		catch (IllegalArgumentException ex) {
-			return null;
-		}
-	}
-
-	/**
 	 * Return the default interrupt for the given payload of an
-	 * {@link org.springframework.ai.agent.InteractionRequiredException}, or of one of the
-	 * {@link FrontendToolCalls}.
+	 * {@link org.springframework.ai.agent.InteractionRequiredException}.
 	 * @param id the id of the interrupt
 	 * @param payload the payload
 	 * @return the interrupt
@@ -124,12 +88,6 @@ final class Interrupts {
 	static Interrupt of(String id, @Nullable Object payload) {
 		if (payload instanceof Interrupt interrupt) {
 			return withId(interrupt, id);
-		}
-		if (payload instanceof FrontendToolCall toolCall) {
-			Map<String, Object> metadata = new LinkedHashMap<>();
-			metadata.put("toolName", toolCall.name());
-			metadata.put("arguments", toolCall.arguments());
-			return new Interrupt(id, TOOL_CALL_REASON, null, toolCall.id(), null, null, metadata);
 		}
 		if (payload instanceof String message) {
 			return new Interrupt(id, INPUT_REQUIRED_REASON, message);
@@ -139,7 +97,7 @@ final class Interrupts {
 
 	/**
 	 * Return the interrupts of the given payload of a {@code RunInterruptedEvent}: the
-	 * interrupts set by an {@link AgUiAgent}, or else a default interrupt.
+	 * interrupt set by an {@link AgUiAgent}, or else a default interrupt.
 	 * @param runId the interrupted run
 	 * @param payload the payload
 	 * @return the interrupts
@@ -147,11 +105,6 @@ final class Interrupts {
 	static List<Interrupt> of(RunIdentification runId, @Nullable Object payload) {
 		if (payload instanceof Interrupt interrupt) {
 			return List.of(interrupt);
-		}
-		if (payload instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(Interrupt.class::isInstance)) {
-			List<Interrupt> interrupts = new ArrayList<>(list.size());
-			list.forEach(item -> interrupts.add((Interrupt) item));
-			return interrupts;
 		}
 		return List.of(of(id(runId), payload));
 	}

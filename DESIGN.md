@@ -420,9 +420,13 @@ Flow.Publisher<Event> events = adapter.run(runAgentInput);  // RUN_STARTED, STEP
   The id of the interrupt identifies the interrupted run, so the next AG-UI request, with a `resume` entry answering the interrupt, resumes it, with a `CheckpointFeature` enabled on the `AgUiAgent`.
   The resume value of the wrapped agent is the payload of the resume entry, or a message telling that the user cancelled the request: `resumeValueConverter(..)` replaces this conversion, for example to the type an interrupt node expects.
 - **Frontend tools.** The tools of the request, executed by the client, are offered to the model calls of the wrapped agent and its subgraphs, if it runs the model with a `ModelExecutionContext`, like a graph agent, unless the agent has a tool with the same name.
-  When the model calls frontend tools, the run finishes with a `tool_call` interrupt per frontend tool call of the round, with the id of the tool call, whose result is not published since the client executes it.
-  The next request resumes them together, the resume value of each interrupt being the result of its tool call, as is if it is a `String`, or else as JSON.
+  When the model calls frontend tools, the run finishes without outcome, leaving the frontend tool calls of the round without result: AG-UI clients find these pending tool calls and execute them.
+  The client then starts a new run whose messages end with the results as tool messages, following the assistant message calling the tools.
+  The id of that assistant message starts with the id of the run and a `#`, so this request resumes the run, with a `CheckpointFeature` enabled on the `AgUiAgent`, and the tool messages are the results of the tool calls.
+  A request answering only some of the tool calls finishes the run again, waiting for the others.
   Resuming executes the round of tool calls again: its other tool calls keep the ids of the assistant message sent by the client.
+  Clients must keep the ids of assistant messages, as the AG-UI clients do, since the server finds the run from them.
+  The Java SDK has no `pendingToolCallIds` in the `success` outcome yet, which would name the pending tool calls explicitly.
 - **Serialization.** `JacksonAgUiSerializer` reads and writes the AG-UI protocol types with a Jackson 3 `JsonMapper`.
 - **HTTP.** `AgUiWebMvcHandler` is a Spring Web MVC functional `HandlerFunction` serving an AG-UI agent: the body of a `POST` request is the `RunAgentInput`, and the response streams the events as server-sent events, each one with a JSON `data` line.
   A request that cannot be read gets a `400 Bad Request` response, and the run is cancelled when the client goes away or the asynchronous request times out.

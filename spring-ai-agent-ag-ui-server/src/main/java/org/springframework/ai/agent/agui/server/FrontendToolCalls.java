@@ -21,13 +21,12 @@ import java.util.List;
 /**
  * The payload of the interruption of a run calling frontend tools, the tools of the AG-UI
  * request executed by the client: the frontend tool calls of a round of tool calls still
- * waiting for their result. Each of them is an interrupt of the AG-UI run, which is
- * resumed with their results.
+ * waiting for their result. The AG-UI run finishes without outcome, and is resumed by a
+ * request with their results as tool messages.
  *
  * @param toolCalls the tool calls waiting for their result
  * @author Pascal Wilbrink
- * @see AgUiAgentBuilder#interruptConverter(java.util.function.BiFunction)
  */
-public record FrontendToolCalls(List<FrontendToolCall> toolCalls) {
+record FrontendToolCalls(List<FrontendToolCall> toolCalls) {
 
 }

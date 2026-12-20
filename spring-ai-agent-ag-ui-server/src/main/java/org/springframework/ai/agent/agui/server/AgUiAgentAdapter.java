@@ -64,7 +64,10 @@ import org.springframework.util.Assert;
  * <p>
  * A request with {@code resume} entries, answering the interrupts of an earlier run,
  * resumes that run, identified by the ids of the interrupts, with the request as resume
- * value: the agent must be resumable, typically with a {@code CheckpointFeature}.
+ * value. So does a request whose messages end with the results of the frontend tool calls
+ * of an earlier run, as tool messages following the assistant message calling the tools,
+ * whose id identifies the run. The agent must be resumable, typically with a
+ * {@code CheckpointFeature}.
  *
  * @author Pascal Wilbrink
  * @see #builder(Agent)
@@ -123,16 +126,17 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 		if (this.steps) {
 			translator.steps((this.delegate instanceof AgUiAgent<?, ?>) ? AgUiAgent.DELEGATE_PATH : "");
 		}
-		Supplier<AgentRun<?>> runStarter;
-		List<Resume> resume = input.resume();
-		if (resume == null || resume.isEmpty()) {
-			RunIdentification runId = new RunIdentification(input.threadId(), input.runId());
-			runStarter = () -> this.delegate.run(input, runId, this.modelStreaming);
-		}
-		else {
+		Supplier<AgentRun<?>> runStarter = () -> {
+			String interruptedRunId = interruptedRunId(input);
+			translator.runIdOfMessages((interruptedRunId != null) ? interruptedRunId : input.runId());
+			if (interruptedRunId == null) {
+				return this.delegate.run(input, new RunIdentification(input.threadId(), input.runId()),
+						this.modelStreaming);
+			}
 			translator.requestedToolCalls(lastToolCalls(input.messages()));
-			runStarter = () -> this.delegate.resumeRun(interruptedRun(input, resume), input, this.modelStreaming);
-		}
+			return this.delegate.resumeRun(new RunIdentification(input.threadId(), interruptedRunId), input,
+					this.modelStreaming);
+		};
 		AgUiEventSource source = new AgUiEventSource(runStarter, translator);
 		if (this.executor != null) {
 			return FlowSourceAdapter.toPublisher(source, this.executor);
@@ -147,9 +151,15 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 	}
 
 	/**
-	 * Return the run interrupted by the interrupts the given resume entries answer.
+	 * Return the id of the run the given request resumes, if any: the run interrupted by
+	 * the interrupts its resume entries answer, or else the run whose frontend tool calls
+	 * the tool messages ending its messages answer.
 	 */
-	private static RunIdentification interruptedRun(RunAgentInput input, List<Resume> resume) {
+	private static @Nullable String interruptedRunId(RunAgentInput input) {
+		List<Resume> resume = input.resume();
+		if (resume == null || resume.isEmpty()) {
+			return ToolResultMessages.answeredRunId(input.messages());
+		}
 		String runId = null;
 		for (Resume entry : resume) {
 			String interruptedRunId = Interrupts.runId(entry.interruptId());
@@ -164,7 +174,7 @@ public class AgUiAgentAdapter implements com.agui.community.core.agent.Agent {
 			runId = interruptedRunId;
 		}
 		Assert.state(runId != null, "No resume entry");
-		return new RunIdentification(input.threadId(), runId);
+		return runId;
 	}
 
 	private static Set<String> toolNames(@Nullable List<Tool> tools) {
